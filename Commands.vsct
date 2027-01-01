@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable">
+  <Commands package="BridgePackage">
+    <Groups>
+      <Group guid="BridgeCommands" id="ToolsGroup" priority="0x0800">
+        <Parent guid="ShellMenu" id="ToolsMenu" />
+      </Group>
+      <Group guid="BridgeCommands" id="EditorGroup" priority="0x0600">
+        <Parent guid="ShellMenu" id="EditorMenu" />
+      </Group>
+    </Groups>
+    <Buttons>
+      <Button guid="BridgeCommands" id="ShowPanel" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="ToolsGroup" />
+        <Strings><ButtonText>Studio Bridge for Claude Code</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="AskSelection" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="EditorGroup" />
+        <Strings><ButtonText>Ask Claude Code about Selection</ButtonText></Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+  <Symbols>
+    <GuidSymbol name="ShellMenu" value="{D309F791-903F-11D0-9EFC-00A0C911004F}">
+      <IDSymbol name="ToolsMenu" value="0x0085" />
+      <IDSymbol name="EditorMenu" value="0x040D" />
+    </GuidSymbol>
+    <GuidSymbol name="BridgePackage" value="{E1D97CDA-A3F4-42FD-9393-B38A0CA64061}" />
+    <GuidSymbol name="BridgeCommands" value="{BC93CB32-F39D-49F5-9BC3-24EC7DF6BA58}">
+      <IDSymbol name="ToolsGroup" value="0x1020" />
+      <IDSymbol name="EditorGroup" value="0x1021" />
+      <IDSymbol name="ShowPanel" value="0x0100" />
+      <IDSymbol name="AskSelection" value="0x0101" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>
