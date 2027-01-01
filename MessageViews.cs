@@ -1,97 +1,289 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using Newtonsoft.Json.Linq;
 
 namespace StudioBridge
 {
-    internal sealed class ChatMessage
+    internal static class Ui
     {
-        internal ChatMessage(bool fromUser, string text, string references = "")
+        internal static TextBlock Label(string text, double size = 13, string color = "Sb.Text")
         {
-            FromUser = fromUser;
-            Text = text;
-            References = references;
+            var label = new TextBlock { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap };
+            label.SetResourceReference(TextBlock.ForegroundProperty, color);
+            return label;
         }
 
-        internal bool FromUser { get; }
-        internal string Text { get; }
-        internal string References { get; }
-
-        internal FrameworkElement CreateView()
+        internal static Button IconButton(string icon, string tip, Action click = null)
         {
-            if (FromUser) return new UserMessageView(this);
-            var view = new AssistantMessageView();
-            view.Update(Text);
-            return view;
+            var button = new Button { Content = Icons.Create(icon), ToolTip = tip };
+            button.SetResourceReference(FrameworkElement.StyleProperty, "Sb.Icon");
+            AutomationProperties.SetName(button, tip);
+            if (click != null) button.Click += (s, e) => click();
+            return button;
         }
+
+        internal static Button TextButton(string text, Action click, string style = null)
+        {
+            var button = new Button { Content = text };
+            if (style != null) button.SetResourceReference(FrameworkElement.StyleProperty, style);
+            button.Click += (s, e) => click();
+            return button;
+        }
+
+        internal static Border Box(UIElement child, string background = "Sb.Code")
+        {
+            var box = new Border { Child = child, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1) };
+            box.SetResourceReference(Border.BackgroundProperty, background);
+            box.SetResourceReference(Border.BorderBrushProperty, "Sb.Border");
+            return box;
+        }
+
+        /// <summary>Copies the text. The callback gets true now, if that worked, and false when it is time to reset the button.</summary>
+        internal static void Copy(string text, Action<bool> show)
+        {
+            try { Clipboard.SetDataObject(text, true); }
+            // Another program is holding the clipboard.
+            catch (ExternalException) { return; }
+            show(true);
+            var reset = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+            reset.Tick += (s, e) =>
+            {
+                reset.Stop();
+                show(false);
+            };
+            reset.Start();
+        }
+
+        internal static TextBox Code(string text, double maxHeight = double.PositiveInfinity) => new TextBox
+        {
+            Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontFamily = PanelTheme.CodeFont, FontSize = 12,
+            MaxHeight = maxHeight, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FlowDirection = FlowDirection.LeftToRight
+        };
     }
 
     internal sealed class UserMessageView : Border
     {
-        internal UserMessageView(ChatMessage message)
+        internal const double Gap = 10;
+
+        internal string Text { get; }
+
+        internal UserMessageView(string text, IEnumerable<string> references)
         {
+            Text = text;
             HorizontalAlignment = HorizontalAlignment.Right;
-            Margin = new Thickness(36, 8, 0, 8);
-            Padding = new Thickness(10, 6, 10, 7);
-            CornerRadius = new CornerRadius(8);
-            BorderThickness = new Thickness(1);
-            SetResourceReference(BackgroundProperty, "Sb.Input");
-            SetResourceReference(BorderBrushProperty, "Sb.Border");
+            Margin = new Thickness(40, Gap, 0, Gap);
+            Padding = new Thickness(12, 8, 12, 8);
+            CornerRadius = new CornerRadius(12);
+            SetResourceReference(BackgroundProperty, "Sb.Bubble");
             var content = new StackPanel();
-            if (message.References.Length > 0)
+            if (text.Length > 0)
             {
-                var references = new TextBlock
+                var message = new TextBox
                 {
-                    Text = message.References, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 0, 0, 3)
+                    Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FlowDirection = Markdown.Direction(text), MaxHeight = 320,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto
                 };
-                references.SetResourceReference(TextBlock.ForegroundProperty, "Sb.Muted");
-                content.Children.Add(references);
+                message.SetResourceReference(Control.ForegroundProperty, "Sb.Body");
+                content.Children.Add(message);
             }
-            content.Children.Add(new TextBox { Text = message.Text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap });
+            string labels = string.Join("  ·  ", references);
+            if (labels.Length > 0)
+            {
+                var line = Ui.Label(labels, 11, "Sb.Muted");
+                line.Margin = new Thickness(0, text.Length > 0 ? 4 : 0, 0, 0);
+                content.Children.Add(line);
+            }
             Child = content;
         }
     }
 
-    internal sealed class AssistantMessageView : Grid
+    /// <summary>The message that the visible reply answers. It stays at the top while the reply scrolls below it.</summary>
+    internal sealed class PinnedMessage : StackPanel
     {
-        private readonly Ellipse dot = new Ellipse
-        {
-            Width = 7, Height = 7, Margin = new Thickness(2, 6, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top
-        };
-        private readonly StackPanel body = new StackPanel();
-        private readonly List<Segment> shown = new List<Segment>();
+        private readonly TextBlock text = Ui.Label("", 13, "Sb.Body");
+        private UserMessageView shown;
 
-        internal AssistantMessageView()
+        internal PinnedMessage(Action<UserMessageView> open)
         {
-            Margin = new Thickness(0, 6, 0, 10);
-            ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
-            ColumnDefinitions.Add(new ColumnDefinition());
-            SetColumn(body, 1);
-            Children.Add(dot);
-            Children.Add(body);
-            SetBusy(false);
+            VerticalAlignment = VerticalAlignment.Top;
+            Visibility = Visibility.Collapsed;
+            text.TextTrimming = TextTrimming.CharacterEllipsis;
+            text.MaxHeight = 56;
+            var bubble = new Border
+            {
+                Child = text, HorizontalAlignment = HorizontalAlignment.Right, CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(14, 8, 14, 8), Margin = new Thickness(40, 0, 0, 0), Cursor = Cursors.Hand, ToolTip = "Go to this message"
+            };
+            bubble.SetResourceReference(Border.BackgroundProperty, "Sb.Bubble");
+            bubble.MouseLeftButtonUp += (s, e) => open(shown);
+            var back = new Border { Child = bubble, Padding = new Thickness(0, UserMessageView.Gap, 0, 4) };
+            back.SetResourceReference(Border.BackgroundProperty, "Sb.Back");
+            var fade = new Border { Height = 10, IsHitTestVisible = false };
+            fade.SetResourceReference(Border.BackgroundProperty, "Sb.Fade");
+            Children.Add(back);
+            Children.Add(fade);
         }
 
-        internal void SetBusy(bool busy)
+        /// <summary>Shows the message, moved up as far as the next message needs the room. Null hides it.</summary>
+        internal void Show(UserMessageView message, double next)
         {
-            dot.SetResourceReference(Shape.FillProperty, busy ? "Sb.Accent" : "Sb.Muted");
-            dot.BeginAnimation(OpacityProperty, busy
+            Visibility = message == null ? Visibility.Collapsed : Visibility.Visible;
+            if (message == null) return;
+            if (message != shown)
+            {
+                shown = message;
+                text.Text = message.Text.Length > 600 ? message.Text.Substring(0, 600) : message.Text;
+                text.FlowDirection = Markdown.Direction(message.Text);
+                UpdateLayout();
+            }
+            RenderTransform = new TranslateTransform(0, Math.Min(0, next - ActualHeight));
+        }
+    }
+
+    /// <summary>The line below a finished reply: copy, bookmark and the time.</summary>
+    internal sealed class ReplyFooter : DockPanel
+    {
+        private readonly TextBlock time;
+        private readonly Button bookmark;
+
+        internal ReplyFooter(string reply, DateTime finished, Action toggleBookmark)
+        {
+            Margin = new Thickness(-6, 2, 0, 12);
+            Background = Brushes.Transparent;
+            time = Ui.Label(finished.ToString("t"), 11, "Sb.Muted");
+            time.ToolTip = finished.ToString("f");
+            time.VerticalAlignment = VerticalAlignment.Center;
+            SetDock(time, Dock.Right);
+            Children.Add(time);
+            Button copy = null;
+            copy = Ui.IconButton("copy", "Copy reply", () => Ui.Copy(reply, done =>
+            {
+                copy.Content = Icons.Create(done ? "check" : "copy");
+                copy.ToolTip = done ? "Copied" : "Copy reply";
+            }));
+            bookmark = Ui.IconButton("bookmark", "Bookmark reply", toggleBookmark);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            buttons.Children.Add(copy);
+            buttons.Children.Add(bookmark);
+            Children.Add(buttons);
+            MouseEnter += (s, e) => time.Opacity = 1;
+            MouseLeave += (s, e) => time.Opacity = IsNewest ? 1 : 0;
+        }
+
+        internal bool IsNewest { get; private set; } = true;
+
+        /// <summary>Only the newest reply shows its time without being pointed at.</summary>
+        internal void Retire()
+        {
+            IsNewest = false;
+            time.Opacity = 0;
+        }
+
+        internal void ShowBookmarked(bool on)
+        {
+            bookmark.Content = Icons.Create(on ? "bookmarked" : "bookmark");
+            bookmark.ToolTip = on ? "Remove bookmark" : "Bookmark reply";
+            AutomationProperties.SetName(bookmark, (string)bookmark.ToolTip);
+        }
+    }
+
+    /// <summary>A small ring that fills up as the context window does.</summary>
+    internal sealed class ContextRing : Grid
+    {
+        private const double Size = 15, Stroke = 2.2;
+        private readonly Path arc = new Path { StrokeThickness = Stroke };
+
+        internal ContextRing()
+        {
+            Width = Height = Size;
+            var track = new Ellipse { StrokeThickness = Stroke };
+            track.SetResourceReference(Shape.StrokeProperty, "Sb.Border");
+            arc.SetResourceReference(Shape.StrokeProperty, "Sb.Accent");
+            Children.Add(track);
+            Children.Add(arc);
+        }
+
+        internal void Show(double percent)
+        {
+            double share = Math.Max(0, Math.Min(percent / 100, 0.999)), radius = (Size - Stroke) / 2, middle = Size / 2;
+            double angle = share * 2 * Math.PI;
+            var figure = new PathFigure { StartPoint = new Point(middle, middle - radius) };
+            figure.Segments.Add(new ArcSegment(
+                new Point(middle + radius * Math.Sin(angle), middle - radius * Math.Cos(angle)),
+                new Size(radius, radius), 0, share > 0.5, SweepDirection.Clockwise, true));
+            arc.Data = share == 0 ? null : new PathGeometry(new[] { figure });
+        }
+    }
+
+    /// <summary>One step of Claude's work: a dot on the timeline and its content. Neighbouring steps are joined by a line.</summary>
+    internal abstract class TimelineItem : Grid
+    {
+        private const double DotTop = 11;
+        private readonly Ellipse dot = new Ellipse
+        {
+            Width = 7, Height = 7, Margin = new Thickness(3, DotTop, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top
+        };
+        private readonly Rectangle above = Line(new Thickness(6, 0, 0, 0));
+        private readonly Rectangle below = Line(new Thickness(6, DotTop + 10, 0, 0));
+
+        protected StackPanel Body { get; } = new StackPanel { Margin = new Thickness(0, 5, 0, 5) };
+
+        protected TimelineItem(string color)
+        {
+            ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            ColumnDefinitions.Add(new ColumnDefinition());
+            SetColumn(Body, 1);
+            above.Height = DotTop - 3;
+            above.VerticalAlignment = VerticalAlignment.Top;
+            Children.Add(above);
+            Children.Add(below);
+            Children.Add(dot);
+            Children.Add(Body);
+            SetDot(color, false);
+        }
+
+        private static Rectangle Line(Thickness margin)
+        {
+            var line = new Rectangle
+            {
+                Width = 1, Margin = margin, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed
+            };
+            line.SetResourceReference(Shape.FillProperty, "Sb.Border");
+            return line;
+        }
+
+        internal void ConnectTo(TimelineItem previous)
+        {
+            above.Visibility = Visibility.Visible;
+            previous.below.Visibility = Visibility.Visible;
+        }
+
+        protected void SetDot(string color, bool blinking)
+        {
+            dot.SetResourceReference(Shape.FillProperty, color);
+            dot.BeginAnimation(OpacityProperty, blinking
                 ? new DoubleAnimation(1, 0.25, TimeSpan.FromMilliseconds(600)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever }
                 : null);
         }
+    }
+
+    internal sealed class AssistantTextView : StackPanel
+    {
+        private readonly List<Segment> shown = new List<Segment>();
+
+        internal AssistantTextView() => Margin = new Thickness(0, 6, 0, 2);
 
         /// <summary>Shows the text, reusing the views of blocks that have not changed since the last call.</summary>
         internal void Update(string text)
@@ -99,17 +291,116 @@ namespace StudioBridge
             var segments = Markdown.Split(text);
             int same = 0;
             while (same < segments.Count && same < shown.Count && segments[same].Equals(shown[same])) same++;
-            body.Children.RemoveRange(same, body.Children.Count - same);
+            Children.RemoveRange(same, Children.Count - same);
             shown.RemoveRange(same, shown.Count - same);
             foreach (var segment in segments.Skip(same))
             {
-                body.Children.Add(segment.IsCode ? new CodeView(segment.Language, segment.Text) : Markdown.Prose(segment.Text));
+                Children.Add(Markdown.View(segment));
                 shown.Add(segment);
             }
         }
+    }
 
-        /// <summary>Adds a control below the text. Call it only after the final Update.</summary>
-        internal void Append(UIElement element) => body.Children.Add(element);
+    internal sealed class ThinkingView : TimelineItem
+    {
+        private readonly TextBox text = new TextBox
+        {
+            IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontStyle = FontStyles.Italic, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0)
+        };
+        private readonly TextBlock title = Ui.Label("Thinking…", 13, "Sb.Muted");
+        private readonly Button toggle = new Button { HorizontalAlignment = HorizontalAlignment.Left };
+
+        internal ThinkingView() : base("Sb.Muted")
+        {
+            title.FontStyle = FontStyles.Italic;
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(title);
+            var arrow = new ContentControl { Content = Icons.Create("right", 13), Margin = new Thickness(3, 1, 0, 0), Focusable = false };
+            arrow.SetResourceReference(Control.ForegroundProperty, "Sb.Muted");
+            row.Children.Add(arrow);
+            toggle.Content = row;
+            toggle.SetResourceReference(StyleProperty, "Sb.Small");
+            toggle.Padding = new Thickness(0, 0, 4, 1);
+            toggle.Click += (s, e) =>
+            {
+                bool open = text.Visibility != Visibility.Visible;
+                text.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+                arrow.Content = Icons.Create(open ? "down" : "right", 13);
+            };
+            text.SetResourceReference(Control.ForegroundProperty, "Sb.Muted");
+            Body.Children.Add(toggle);
+            Body.Children.Add(text);
+        }
+
+        internal void Update(string thinking)
+        {
+            text.Text = thinking;
+            text.FlowDirection = Markdown.Direction(thinking);
+        }
+
+        internal void Finish(int milliseconds) =>
+            title.Text = milliseconds >= 1000 ? $"Thought for {Math.Round(milliseconds / 1000.0)}s" : "Thought";
+    }
+
+    /// <summary>A short remark from the panel itself, such as an interruption or an error.</summary>
+    internal sealed class NoticeView : TimelineItem
+    {
+        internal NoticeView(string text, bool error = false, string action = null, Action run = null) : base(error ? "Sb.Error" : "Sb.Muted")
+        {
+            var label = new TextBox { Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap };
+            label.SetResourceReference(Control.ForegroundProperty, error ? "Sb.Error" : "Sb.Muted");
+            Body.Children.Add(label);
+            if (action == null) return;
+            var button = Ui.TextButton(action, run);
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            button.Margin = new Thickness(0, 6, 0, 0);
+            Body.Children.Add(button);
+        }
+    }
+
+    /// <summary>The line below the conversation that shows that Claude is working.</summary>
+    internal sealed class WorkingView : StackPanel
+    {
+        private static readonly string[] Frames = { "·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢" };
+        private readonly TextBlock mark = Ui.Label(Frames[3], 15, "Sb.Accent");
+        private readonly TextBlock label = Ui.Label("", 13, "Sb.Accent");
+        private readonly TextBlock time = Ui.Label("", 11, "Sb.Muted");
+        private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(130) };
+        private DateTime started;
+        private int frame;
+
+        internal WorkingView()
+        {
+            Orientation = Orientation.Horizontal;
+            Margin = new Thickness(0, 6, 0, 10);
+            Visibility = Visibility.Collapsed;
+            mark.Width = 20;
+            time.Margin = new Thickness(8, 0, 0, 0);
+            mark.VerticalAlignment = label.VerticalAlignment = time.VerticalAlignment = VerticalAlignment.Center;
+            Children.Add(mark);
+            Children.Add(label);
+            Children.Add(time);
+            timer.Tick += (s, e) =>
+            {
+                mark.Text = Frames[++frame % Frames.Length];
+                int seconds = (int)(DateTime.UtcNow - started).TotalSeconds;
+                time.Text = seconds < 3 ? "" : seconds < 60 ? $"{seconds}s" : $"{seconds / 60}m {seconds % 60}s";
+            };
+            Unloaded += (s, e) => timer.Stop();
+            Loaded += (s, e) => { if (Visibility == Visibility.Visible) timer.Start(); };
+        }
+
+        internal string Text { set => label.Text = value; }
+
+        internal void Show(bool working)
+        {
+            if (working == (Visibility == Visibility.Visible)) return;
+            Visibility = working ? Visibility.Visible : Visibility.Collapsed;
+            started = DateTime.UtcNow;
+            time.Text = "";
+            if (working) timer.Start();
+            else timer.Stop();
+        }
     }
 
     internal sealed class CodeView : Border
@@ -121,7 +412,7 @@ namespace StudioBridge
             SetResourceReference(BackgroundProperty, "Sb.Code");
             var copy = new Button { Content = "Copy", HorizontalAlignment = HorizontalAlignment.Right };
             copy.SetResourceReference(StyleProperty, "Sb.Small");
-            copy.Click += (s, e) => Copy(copy, code);
+            copy.Click += (s, e) => Ui.Copy(code, done => copy.Content = done ? "Copied" : "Copy");
             var label = new TextBlock { Text = language, FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
             label.SetResourceReference(TextBlock.ForegroundProperty, "Sb.Muted");
             var header = new DockPanel { Margin = new Thickness(9, 3, 3, 0) };
@@ -138,208 +429,6 @@ namespace StudioBridge
             content.Children.Add(header);
             content.Children.Add(text);
             Child = content;
-        }
-
-        private static void Copy(Button button, string code)
-        {
-            try
-            {
-                Clipboard.SetDataObject(code, true);
-                button.Content = "Copied";
-            }
-            catch (ExternalException) { button.Content = "Clipboard busy"; }
-            var reset = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
-            reset.Tick += (s, e) =>
-            {
-                reset.Stop();
-                button.Content = "Copy";
-            };
-            reset.Start();
-        }
-    }
-
-    internal readonly struct Segment : IEquatable<Segment>
-    {
-        internal Segment(bool code, string language, string text)
-        {
-            IsCode = code;
-            Language = language;
-            Text = text;
-        }
-
-        internal bool IsCode { get; }
-        internal string Language { get; }
-        internal string Text { get; }
-        public bool Equals(Segment other) => IsCode == other.IsCode && Language == other.Language && Text == other.Text;
-    }
-
-    /// <summary>Renders the parts of Markdown that replies commonly use. Anything else stays as plain text.</summary>
-    internal static class Markdown
-    {
-        private static readonly Regex Fence = new Regex(@"^\s*(`{3,}|~{3,})\s*([^`]*)$");
-        private static readonly Regex Heading = new Regex(@"^\s{0,3}(#{1,6})\s+(.+?)\s*#*$");
-        private static readonly Regex Item = new Regex(@"^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$");
-        private static readonly Regex Rule = new Regex(@"^\s{0,3}([-*_])(\s*\1){2,}\s*$");
-        private static readonly Regex Inline = new Regex(
-            @"(?<tick>`+)(?<code>.+?)\k<tick>" +
-            @"|\*\*(?<bold>.+?)\*\*" +
-            @"|(?<![\w*])\*(?<italic>[^*\s](?:[^*]*[^*\s])?)\*(?![\w*])" +
-            @"|\[(?<label>[^\]]+)\]\((?<url>[^)\s]+)\)");
-
-        internal static List<Segment> Split(string text)
-        {
-            var result = new List<Segment>();
-            var block = new List<string>();
-            string fence = null, language = "";
-            bool table = false;
-
-            void Flush(bool code, string name)
-            {
-                string value = string.Join("\n", block);
-                block.Clear();
-                if (!code) value = value.Trim('\n');
-                if (code || value.Trim().Length > 0) result.Add(new Segment(code, name, value));
-            }
-
-            foreach (var line in text.Replace("\r\n", "\n").Split('\n'))
-            {
-                var mark = Fence.Match(line);
-                if (fence != null)
-                {
-                    if (mark.Success && mark.Groups[2].Length == 0 && mark.Groups[1].Value.StartsWith(fence, StringComparison.Ordinal))
-                    {
-                        Flush(true, language);
-                        fence = null;
-                    }
-                    else block.Add(line);
-                    continue;
-                }
-                bool row = line.TrimStart().StartsWith("|", StringComparison.Ordinal);
-                if (mark.Success || row != table)
-                {
-                    Flush(table, "");
-                    table = row && !mark.Success;
-                }
-                if (mark.Success)
-                {
-                    fence = mark.Groups[1].Value;
-                    language = mark.Groups[2].Value.Trim();
-                }
-                else block.Add(line);
-            }
-            Flush(fence != null || table, fence != null ? language : "");
-            return result;
-        }
-
-        internal static FrameworkElement Prose(string text)
-        {
-            var document = new FlowDocument { PagePadding = new Thickness(0), TextAlignment = TextAlignment.Left };
-            Paragraph open = null;
-            foreach (var line in text.Split('\n'))
-            {
-                if (line.Trim().Length == 0) { open = null; continue; }
-                if (Rule.IsMatch(line))
-                {
-                    var rule = new Paragraph { FontSize = 1, Margin = new Thickness(0, 6, 0, 8), BorderThickness = new Thickness(0, 0, 0, 1) };
-                    rule.SetResourceReference(Block.BorderBrushProperty, "Sb.Border");
-                    document.Blocks.Add(rule);
-                    open = null;
-                    continue;
-                }
-                var heading = Heading.Match(line);
-                if (heading.Success)
-                {
-                    var title = new Paragraph
-                    {
-                        FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 4),
-                        FontSize = heading.Groups[1].Length == 1 ? 17 : heading.Groups[1].Length == 2 ? 15 : 13
-                    };
-                    AddInlines(title.Inlines, heading.Groups[2].Value);
-                    document.Blocks.Add(title);
-                    open = null;
-                    continue;
-                }
-                var item = Item.Match(line);
-                if (item.Success)
-                {
-                    string marker = item.Groups[2].Value;
-                    int depth = Math.Min(item.Groups[1].Value.Replace("\t", "    ").Length / 2, 6);
-                    double hang = char.IsDigit(marker[0]) ? 20 : 14;
-                    open = new Paragraph { Margin = new Thickness(hang + 4 + depth * 14, 0, 0, 3), TextIndent = -hang };
-                    open.Inlines.Add(new Run((char.IsDigit(marker[0]) ? marker : "•") + "  "));
-                    AddInlines(open.Inlines, item.Groups[3].Value);
-                    document.Blocks.Add(open);
-                    continue;
-                }
-                bool quote = line.TrimStart().StartsWith(">", StringComparison.Ordinal);
-                string content = quote ? line.TrimStart().Substring(1).Trim() : line.Trim();
-                if (open == null)
-                {
-                    open = new Paragraph { Margin = new Thickness(0, 0, 0, 7) };
-                    if (quote)
-                    {
-                        open.Padding = new Thickness(9, 0, 0, 0);
-                        open.BorderThickness = new Thickness(2, 0, 0, 0);
-                        open.SetResourceReference(Block.BorderBrushProperty, "Sb.Border");
-                        open.SetResourceReference(TextElement.ForegroundProperty, "Sb.Muted");
-                    }
-                    document.Blocks.Add(open);
-                }
-                else open.Inlines.Add(new Run(" "));
-                AddInlines(open.Inlines, content);
-            }
-
-            var view = new RichTextBox
-            {
-                IsReadOnly = true, IsDocumentEnabled = true, IsUndoEnabled = false,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-            };
-            AutomationProperties.SetName(view, "Reply");
-            foreach (var property in new[] { TextElement.FontFamilyProperty, TextElement.FontSizeProperty, TextElement.ForegroundProperty })
-                document.SetBinding(property, new Binding(property.Name) { Source = view });
-            view.Document = document;
-            return view;
-        }
-
-        private static void AddInlines(InlineCollection target, string text)
-        {
-            int position = 0;
-            foreach (Match match in Inline.Matches(text))
-            {
-                if (match.Index > position) target.Add(new Run(text.Substring(position, match.Index - position)));
-                position = match.Index + match.Length;
-                if (match.Groups["code"].Success)
-                {
-                    var code = new Run(match.Groups["code"].Value) { FontFamily = PanelTheme.CodeFont, FontSize = 12 };
-                    code.SetResourceReference(TextElement.BackgroundProperty, "Sb.Code");
-                    target.Add(code);
-                }
-                else if (match.Groups["bold"].Success) Nest(target, new Bold(), match.Groups["bold"].Value);
-                else if (match.Groups["italic"].Success) Nest(target, new Italic(), match.Groups["italic"].Value);
-                else Nest(target, Link(match.Groups["url"].Value), match.Groups["label"].Value);
-            }
-            if (position < text.Length) target.Add(new Run(text.Substring(position)));
-        }
-
-        private static void Nest(InlineCollection target, Span span, string text)
-        {
-            AddInlines(span.Inlines, text);
-            target.Add(span);
-        }
-
-        private static Span Link(string url)
-        {
-            // Replies are untrusted: open web addresses only, never files or other protocols.
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
-                return new Span();
-            var link = new Hyperlink { ToolTip = uri.AbsoluteUri };
-            link.SetResourceReference(TextElement.ForegroundProperty, "Sb.Accent");
-            link.Click += (s, e) =>
-            {
-                try { using (Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })) { } }
-                catch (System.ComponentModel.Win32Exception) { }
-            };
-            return link;
         }
     }
 }

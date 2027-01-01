@@ -18,12 +18,14 @@ namespace StudioBridge
                 ?? throw new InvalidOperationException("Visual Studio service unavailable: " + type.Name);
         }
 
-        internal static string SolutionPath()
+        /// <summary>The folder of the open solution, or the folder opened without one. Null if neither is open.</summary>
+        internal static string Folder()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var solution = Service<IVsSolution>(typeof(SVsSolution));
-            ErrorHandler.ThrowOnFailure(solution.GetSolutionInfo(out _, out string file, out _));
-            return string.IsNullOrEmpty(file) ? null : Path.GetFullPath(file);
+            ErrorHandler.ThrowOnFailure(solution.GetSolutionInfo(out string folder, out string file, out _));
+            string path = string.IsNullOrEmpty(file) ? folder : Path.GetDirectoryName(file);
+            return string.IsNullOrEmpty(path) ? null : Path.GetFullPath(path).TrimEnd('\\');
         }
 
         internal static string Diagnostics()
@@ -62,131 +64,75 @@ namespace StudioBridge
             output.AppendLine($"{item.Project} · {Path.GetFileName(item.FileName)} ({item.Line},{item.Column}) — {item.Description}");
         }
 
-        internal static EditorSnapshot Capture(bool entireFile)
+        /// <summary>The document and selection in the last active text editor, or null if there is none.</summary>
+        internal static EditorState Active()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var manager = Service<IVsTextManager>(typeof(SVsTextManager));
-            ErrorHandler.ThrowOnFailure(manager.GetActiveView(0, null, out IVsTextView view));
-            if (view == null) throw new InvalidOperationException("Open a text document first.");
-            ErrorHandler.ThrowOnFailure(view.GetBuffer(out IVsTextLines buffer));
-            var path = DocumentPath(buffer);
-            string original = Text(buffer);
-            int startLine = 0, startColumn = 0;
-            ErrorHandler.ThrowOnFailure(buffer.GetLastLineIndex(out int endLine, out int endColumn));
-            if (!entireFile)
+            if (ErrorHandler.Failed(manager.GetActiveView(0, null, out IVsTextView view)) || view == null) return null;
+            if (ErrorHandler.Failed(view.GetBuffer(out IVsTextLines buffer)) || !(buffer is IPersistFileFormat document)) return null;
+            if (ErrorHandler.Failed(document.GetCurFile(out string path, out _)) || string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return null;
+            var state = new EditorState { Path = Path.GetFullPath(path), Selection = "" };
+            if (ErrorHandler.Failed(view.GetSelection(out int startLine, out int startColumn, out int endLine, out int endColumn))) return state;
+            if (startLine > endLine)
             {
-                ErrorHandler.ThrowOnFailure(view.GetSelection(out startLine, out startColumn, out endLine, out endColumn));
-                if (startLine > endLine || startLine == endLine && startColumn > endColumn)
-                {
-                    (startLine, endLine) = (endLine, startLine);
-                    (startColumn, endColumn) = (endColumn, startColumn);
-                }
+                (startLine, endLine) = (endLine, startLine);
+                (startColumn, endColumn) = (endColumn, startColumn);
             }
-            ErrorHandler.ThrowOnFailure(buffer.GetPositionOfLineIndex(startLine, startColumn, out int start));
-            ErrorHandler.ThrowOnFailure(buffer.GetPositionOfLineIndex(endLine, endColumn, out int end));
-            string selected = original.Substring(start, end - start);
-            if (!entireFile)
-            {
-                ErrorHandler.ThrowOnFailure(view.GetSelectedText(out string actual));
-                if (selected.Length == 0 || selected != actual)
-                    throw new InvalidOperationException("Select a single continuous range of text.");
-            }
-            if (selected.Length > 120000) throw new InvalidOperationException("Attach a smaller selection (up to 120,000 characters).");
-            var span = new TextSpan { iStartLine = startLine, iStartIndex = startColumn, iEndLine = endLine, iEndIndex = endColumn };
-            return new EditorSnapshot(buffer, path, SolutionPath(), original, span, start, selected);
+            if (startLine == endLine && startColumn == endColumn) return state;
+            // A selection that ends at the start of a line does not include that line.
+            if (endColumn == 0 && endLine > startLine) endLine--;
+            state.StartLine = startLine + 1;
+            state.EndLine = endLine + 1;
+            if (ErrorHandler.Succeeded(view.GetSelectedText(out string text))) state.Selection = text ?? "";
+            return state;
         }
 
-        internal static string DocumentPath(IVsTextLines buffer)
+        /// <summary>Saves edited documents below the folder, because Claude Code reads files from disk.</summary>
+        internal static void SaveDocuments(string folder)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            if (!(buffer is IPersistFileFormat document))
-                throw new InvalidOperationException("Choose a file-backed text editor.");
-            ErrorHandler.ThrowOnFailure(document.GetCurFile(out string path, out _));
-            if (string.IsNullOrEmpty(path) || !Path.IsPathRooted(path))
-                throw new InvalidOperationException("Save the document once before attaching it.");
-            return Path.GetFullPath(path);
-        }
-
-        internal static string Text(IVsTextLines buffer)
-        {
-            ThreadHelper.ThrowIfNotOnUIThread();
-            ErrorHandler.ThrowOnFailure(buffer.GetSize(out int length));
-            if (length > 4000000) throw new InvalidOperationException("This document exceeds the 4 million character limit.");
-            ErrorHandler.ThrowOnFailure(buffer.GetLastLineIndex(out int line, out int column));
-            ErrorHandler.ThrowOnFailure(buffer.GetLineText(0, 0, line, column, out string text));
-            return text ?? "";
-        }
-    }
-
-    internal sealed class EditorSnapshot
-    {
-        private readonly IVsTextLines buffer;
-        private readonly string original;
-        private readonly TextSpan span;
-        private readonly int start;
-        internal string FileName { get; }
-        internal string Solution { get; }
-        internal string Selected { get; }
-        internal string Label => $"{Path.GetFileName(FileName)}  ·  L{span.iStartLine + 1}–{span.iEndLine + 1}";
-        public override string ToString() => Label;
-
-        internal EditorSnapshot(IVsTextLines buffer, string file, string solution, string original,
-            TextSpan span, int start, string selected)
-        {
-            this.buffer = buffer;
-            FileName = file;
-            Solution = solution;
-            this.original = original;
-            this.span = span;
-            this.start = start;
-            Selected = selected;
-        }
-
-        internal void CheckCurrent()
-        {
-            ThreadHelper.ThrowIfNotOnUIThread();
-            var table = EditorContext.Service<IVsRunningDocumentTable>(typeof(SVsRunningDocumentTable));
-            ErrorHandler.ThrowOnFailure(table.FindAndLockDocument((uint)_VSRDTFLAGS.RDT_NoLock, FileName,
-                out _, out _, out IntPtr data, out _));
-            try
+            string root = folder.TrimEnd('\\') + "\\";
+            foreach (EnvDTE.Document document in Service<EnvDTE80.DTE2>(typeof(EnvDTE.DTE)).Documents)
             {
-                if (data == IntPtr.Zero || !ReferenceEquals(Marshal.GetObjectForIUnknown(data), buffer) ||
-                    !string.Equals(Solution, EditorContext.SolutionPath(), StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(FileName, EditorContext.DocumentPath(buffer), StringComparison.OrdinalIgnoreCase) ||
-                    EditorContext.Text(buffer) != original)
-                    throw new InvalidOperationException("Document changed or closed. Attach it again and request a fresh edit.");
-            }
-            finally
-            {
-                if (data != IntPtr.Zero) Marshal.Release(data);
+                if (!document.Saved && document.FullName.StartsWith(root, StringComparison.OrdinalIgnoreCase)) document.Save();
             }
         }
 
-        internal string Normalize(string replacement)
-        {
-            if (replacement.IndexOf('\0') >= 0) throw new InvalidDataException("Invalid replacement text.");
-            var lineBreak = original.Contains("\r\n") ? "\r\n" : "\n";
-            return replacement.Replace("\r\n", "\n").Replace("\n", lineBreak);
-        }
-
-        internal IVsWindowFrame Preview(string replacement)
+        internal static void Open(string path, int line)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            CheckCurrent();
-            var diff = EditorContext.Service<IVsDifferenceService>(typeof(SVsDifferenceService));
-            string updated = original.Remove(start, Selected.Length).Insert(start, replacement);
+            VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider, path, VSConstants.LOGVIEWID.TextView_guid,
+                out _, out _, out IVsWindowFrame frame, out IVsTextView view);
+            frame?.Show();
+            if (line < 1 || view == null) return;
+            view.SetCaretPos(line - 1, 0);
+            view.CenterLines(line - 1, 1);
+        }
+
+        /// <summary>Opens a comparison of two versions of the file. The result closes it again.</summary>
+        internal static Action Compare(string path, string before, string after, string leftLabel = "Current file", string rightLabel = "Proposed edit")
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var service = Service<IVsDifferenceService>(typeof(SVsDifferenceService));
             string prefix = Path.Combine(Path.GetTempPath(), "StudioBridge-" + Guid.NewGuid().ToString("N"));
-            string left = prefix + "-before" + Path.GetExtension(FileName);
-            string right = prefix + "-after" + Path.GetExtension(FileName);
+            string left = prefix + "-before" + Path.GetExtension(path);
+            string right = prefix + "-after" + Path.GetExtension(path);
             try
             {
-                File.WriteAllText(left, original, Encoding.UTF8);
-                File.WriteAllText(right, updated, Encoding.UTF8);
+                File.WriteAllText(left, before, Encoding.UTF8);
+                File.WriteAllText(right, after, Encoding.UTF8);
                 var flags = __VSDIFFSERVICEOPTIONS.VSDIFFOPT_LeftFileIsTemporary |
                             __VSDIFFSERVICEOPTIONS.VSDIFFOPT_RightFileIsTemporary;
-                return diff.OpenComparisonWindow2(left, right, "Review · " + Label, FileName,
-                    "Current buffer", "Proposed edit", null, null, (uint)flags)
+                var frame = service.OpenComparisonWindow2(left, right, "Claude · " + Path.GetFileName(path), path,
+                    leftLabel, rightLabel, null, null, (uint)flags)
                     ?? throw new InvalidOperationException("Could not open the comparison window.");
+                return () =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    try { frame.CloseFrame((uint)__FRAMECLOSE.FRAMECLOSE_NoSave); }
+                    catch (COMException) { }
+                };
             }
             catch
             {
@@ -195,21 +141,33 @@ namespace StudioBridge
                 throw;
             }
         }
+    }
 
-        internal void Apply(string replacement)
+    /// <summary>The voice typing that is part of Windows. It types into the text box that has the focus.</summary>
+    internal static class VoiceTyping
+    {
+        private const byte WindowsKey = 0x5B, H = 0x48;
+        private const uint KeyUp = 2, Extended = 1;
+
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
+        /// <summary>Presses Win+H, the only way that Windows offers to start it.</summary>
+        internal static void Toggle()
         {
-            ThreadHelper.ThrowIfNotOnUIThread();
-            CheckCurrent();
-            IntPtr text = Marshal.StringToCoTaskMemUni(replacement);
-            try
-            {
-                ErrorHandler.ThrowOnFailure(buffer.ReplaceLines(span.iStartLine, span.iStartIndex,
-                    span.iEndLine, span.iEndIndex, text, replacement.Length, new TextSpan[1]));
-            }
-            finally
-            {
-                Marshal.FreeCoTaskMem(text);
-            }
+            keybd_event(WindowsKey, 0, Extended, UIntPtr.Zero);
+            keybd_event(H, 0, 0, UIntPtr.Zero);
+            keybd_event(H, 0, KeyUp, UIntPtr.Zero);
+            keybd_event(WindowsKey, 0, Extended | KeyUp, UIntPtr.Zero);
         }
+    }
+
+    internal sealed class EditorState
+    {
+        internal string Path { get; set; }
+        internal string Selection { get; set; }
+        internal int StartLine { get; set; }
+        internal int EndLine { get; set; }
+        internal bool HasSelection => Selection.Length > 0;
     }
 }

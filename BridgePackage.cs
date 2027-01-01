@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel.Design;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Task = System.Threading.Tasks.Task;
@@ -25,15 +26,14 @@ namespace StudioBridge
             menu.AddCommand(new MenuCommand((s, e) => Open(true), new CommandID(Commands, 0x0101)));
         }
 
-        private void Open(bool attachSelection)
+        private void Open(bool mentionSelection)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             try
             {
-                var selection = attachSelection ? EditorContext.Capture(false) : null;
                 var pane = (ChatWindow)FindToolWindow(typeof(ChatWindow), 0, true);
-                Microsoft.VisualStudio.ErrorHandler.ThrowOnFailure(((IVsWindowFrame)pane.Frame).Show());
-                pane.Panel.ActivateChat(selection);
+                ErrorHandler.ThrowOnFailure(((IVsWindowFrame)pane.Frame).Show());
+                pane.Panel.ActivateChat(mentionSelection);
             }
             catch (Exception error)
             {
@@ -51,7 +51,16 @@ namespace StudioBridge
         public ChatWindow() : base(null)
         {
             Caption = "Studio Bridge";
-            Content = Panel = new ChatPanel();
+            Content = Panel = new ChatPanel { ToggleExpanded = ToggleExpanded };
+        }
+
+        private void ToggleExpanded()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var frame = (IVsWindowFrame)Frame;
+            ErrorHandler.ThrowOnFailure(frame.GetProperty((int)__VSFPROPID.VSFPROPID_FrameMode, out object current));
+            var next = (VSFRAMEMODE)(int)current == VSFRAMEMODE.VSFM_MdiChild ? VSFRAMEMODE.VSFM_Dock : VSFRAMEMODE.VSFM_MdiChild;
+            ErrorHandler.ThrowOnFailure(frame.SetProperty((int)__VSFPROPID.VSFPROPID_FrameMode, next));
         }
 
         protected override void Dispose(bool disposing)
