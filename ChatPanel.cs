@@ -69,6 +69,7 @@ namespace StudioBridge
         private readonly Button editorChip = new Button();
         private readonly Button ringButton = new Button();
         private readonly ContextRing ring = new ContextRing();
+        private readonly Button agentsButton = new Button();
         private readonly Button modelButton = new Button();
         private readonly Button clock = Ui.IconButton("clock", "");
         private readonly Button voiceButton = Ui.IconButton("mic", "Voice typing (Windows)");
@@ -85,7 +86,10 @@ namespace StudioBridge
 
         private readonly List<(string Label, string Icon, JObject Block)> attached = new List<(string, string, JObject)>();
         private readonly Dictionary<string, ToolView> tools = new Dictionary<string, ToolView>();
-        private readonly List<(string Id, RequestCard Card)> cards = new List<(string, RequestCard)>();
+        private readonly List<(string Id, RequestCard Card, string Agent)> cards = new List<(string, RequestCard, string)>();
+        private readonly AgentTasks agents = new AgentTasks();
+        private readonly Dictionary<string, ToolView> agentViews = new Dictionary<string, ToolView>();
+        private readonly DispatcherTimer agentClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private readonly StringBuilder liveText = new StringBuilder();
         private readonly StringBuilder liveThinking = new StringBuilder();
         private readonly Stopwatch drawn = Stopwatch.StartNew();
@@ -111,6 +115,7 @@ namespace StudioBridge
         private string mode = "default";
         private string model;
         private string effort;
+        private long contextTokens;
         private bool busy;
         private bool trusted;
         private bool includeEditor = true;
@@ -149,6 +154,7 @@ namespace StudioBridge
                 timer.Start();
             };
             Unloaded += (s, e) => timer.Stop();
+            agentClock.Tick += (s, e) => Guard(ShowAgents);
             UpdateControls();
         }
 
@@ -283,6 +289,7 @@ namespace StudioBridge
                 UpdateBorder();
                 popup.CloseInline();
             };
+            CommandManager.AddPreviewCanExecuteHandler(prompt, OnCanPaste);
             CommandManager.AddPreviewExecutedHandler(prompt, OnPaste);
             prompt.PreviewDragOver += (s, e) =>
             {
@@ -297,7 +304,7 @@ namespace StudioBridge
                 Guard(() => { foreach (var file in dropped) AttachFile(file); });
             };
 
-            foreach (var button in new[] { editorChip, modelButton, modeButton, ringButton }) button.SetResourceReference(StyleProperty, "Sb.Chip");
+            foreach (var button in new[] { editorChip, modelButton, modeButton, ringButton, agentsButton }) button.SetResourceReference(StyleProperty, "Sb.Chip");
             editorChip.SetResourceReference(BackgroundProperty, "Sb.Code");
             editorChip.Height = 22;
             editorChip.Margin = new Thickness(0, 0, 5, 3);
@@ -312,6 +319,8 @@ namespace StudioBridge
             ringButton.Padding = new Thickness(0);
             ringButton.Click += (s, e) => Guard(ShowContextMenu);
             ShowContext(null);
+            agentsButton.Padding = new Thickness(5, 1, 6, 2);
+            agentsButton.Click += (s, e) => Guard(() => ShowAgentMap());
             modelButton.ToolTip = "Switch model or effort";
             modelButton.Padding = new Thickness(6, 1, 6, 2);
             modelButton.Click += (s, e) => ShowModels();
@@ -334,7 +343,7 @@ namespace StudioBridge
             var right = new StackPanel { Orientation = Orientation.Horizontal };
             foreach (var button in new[] { clock, voiceButton, modeButton, send }) right.Children.Add(button);
             var left = new StackPanel { Orientation = Orientation.Horizontal };
-            foreach (var button in new[] { attachButton, commandButton, ringButton, modelButton }) left.Children.Add(button);
+            foreach (var button in new[] { attachButton, commandButton, ringButton, modelButton, agentsButton }) left.Children.Add(button);
             var bar = new DockPanel { Margin = new Thickness(6, 2, 5, 5), LastChildFill = false };
             Dock(bar, right, System.Windows.Controls.Dock.Right);
             Dock(bar, left, System.Windows.Controls.Dock.Left);
@@ -417,7 +426,8 @@ namespace StudioBridge
             AutomationProperties.SetName(modeButton, "Mode: " + (current.Name ?? mode));
             modeButton.SetResourceReference(ForegroundProperty, mode == "plan" ? "Sb.Plan" : "Sb.Muted");
             modelButton.Content = ModelText(room >= 340);
-            modelButton.Visibility = models.Count == 0 || room < 260 ? Visibility.Collapsed : Visibility.Visible;
+            modelButton.Visibility = models.Count == 0 || room < (agents.Agents.Count + agents.Tasks.Count == 0 ? 260 : 310) ? Visibility.Collapsed : Visibility.Visible;
+            ShowAgentsButton(roomForAgents = room >= 385 && !applied.Ultracode);
             popup.Refresh();
 
             editorChip.Visibility = editor == null ? Visibility.Collapsed : Visibility.Visible;
@@ -517,6 +527,8 @@ namespace StudioBridge
             chatId = null;
             messages.Children.Clear();
             tools.Clear();
+            agents.Clear();
+            agentViews.Clear();
             ClearCards();
             EndLive();
             lastText = "";
@@ -594,7 +606,7 @@ namespace StudioBridge
         {
             JObject info;
             // OnExited reports it if the process ends before it answers.
-            try { info = await started.RequestAsync("initialize", ("promptSuggestions", true)); }
+            try { info = await started.RequestAsync("initialize", ("promptSuggestions", true), ("perTaskStopAffordance", true), ("forwardNestedSubagentToolCalls", true)); }
             catch (InvalidOperationException) { return; }
             if (session != started) return;
             models = info["models"] as JArray ?? models;
@@ -635,6 +647,8 @@ namespace StudioBridge
             session = null;
             ClearCards();
             EndLive();
+            agents.EndAll(DateTime.UtcNow);
+            ShowAgents();
             SetBusy(false);
             if (failure == null) return;
             bool signedOut = Regex.IsMatch(failure, @"/login|auth login|not logged in|authenticat", RegexOptions.IgnoreCase);
@@ -660,8 +674,10 @@ namespace StudioBridge
         /// <summary>Changing the account or the conversation stops Claude Code, which would lose the work of a running turn.</summary>
         private bool IsIdle()
         {
+            bool background = agents.Working > 0 || agents.Tasks.Count > 0;
             if (busy) Status("Wait until Claude is done, or stop it first.");
-            return !busy;
+            else if (background) Status("Wait until the agents and background tasks are done, or stop them in the agent map first.");
+            return !busy && !background;
         }
 
         private void SignIn()
@@ -694,6 +710,8 @@ namespace StudioBridge
         {
             session?.Dispose();
             session = null;
+            agents.EndAll(DateTime.UtcNow);
+            ShowAgents();
             SetBusy(false);
             CloseCover();
             if (workspace != null && trusted) EnsureSession();
@@ -813,6 +831,10 @@ namespace StudioBridge
             foreach (var entry in entries.Skip(Math.Max(0, entries.Count - shown))) Render(entry, true);
             foreach (var tool in tools.Values) tool.Abandon();
             tools.Clear();
+            // What ran when this conversation was left ended with its process.
+            agents.EndAll(DateTime.UtcNow);
+            foreach (var agent in agents.Agents) agent.FailureSeen = true;
+            ShowAgents();
             EndReply();
             ShowBookmarkState();
             UpdateControls();
@@ -836,6 +858,7 @@ namespace StudioBridge
             disposed = true;
             VSColorTheme.ThemeChanged -= OnThemeChanged;
             timer.Stop();
+            agentClock.Stop();
             ShowCover(null);
             ClearCards();
             session?.Dispose();
@@ -871,20 +894,44 @@ namespace StudioBridge
             }
         }
 
+        /// <summary>Allows pasting files and images. By itself, a text box disables Paste unless the clipboard holds text.</summary>
+        private void OnCanPaste(object sender, CanExecuteRoutedEventArgs e)
+        {
+            if (e.Command != ApplicationCommands.Paste || !ClipboardHasAttachment()) return;
+            e.CanExecute = true;
+            e.Handled = true;
+        }
+
         private void OnPaste(object sender, ExecutedRoutedEventArgs e)
         {
-            if (e.Command != ApplicationCommands.Paste || !Clipboard.ContainsImage() || Clipboard.ContainsText()) return;
+            if (e.Command != ApplicationCommands.Paste || !ClipboardHasAttachment()) return;
             e.Handled = true;
             Guard(() =>
             {
-                var image = Clipboard.GetImage();
-                if (image == null) return;
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(image));
-                using var bytes = new MemoryStream();
-                encoder.Save(bytes);
-                AttachImage("Pasted image", "image/png", bytes.ToArray());
+                if (Clipboard.ContainsFileDropList())
+                    foreach (var file in Clipboard.GetFileDropList().Cast<string>().ToList()) AttachFile(file);
+                else AttachImage("Pasted image", "image/png", ClipboardPng());
             });
+        }
+
+        /// <summary>Whether to attach what is on the clipboard. Text that comes with a picture of itself, as from Office, is pasted as text.</summary>
+        private static bool ClipboardHasAttachment()
+        {
+            try { return Clipboard.ContainsFileDropList() || (Clipboard.ContainsImage() || Clipboard.ContainsData("PNG")) && !Clipboard.ContainsText(); }
+            // Another program is holding the clipboard.
+            catch (System.Runtime.InteropServices.ExternalException) { return false; }
+        }
+
+        private static byte[] ClipboardPng()
+        {
+            if (Clipboard.GetData("PNG") is MemoryStream png) return png.ToArray();
+            var image = Clipboard.GetImage() ?? throw new InvalidOperationException("Couldn’t read the image on the clipboard.");
+            var encoder = new PngBitmapEncoder();
+            // Some programs leave the alpha channel empty, which would make the whole image transparent.
+            encoder.Frames.Add(BitmapFrame.Create(new FormatConvertedBitmap(image, PixelFormats.Bgr24, null, 0)));
+            using var bytes = new MemoryStream();
+            encoder.Save(bytes);
+            return bytes.ToArray();
         }
 
         /// <summary>Opens the command or file list when the text before the caret asks for one.</summary>
@@ -960,6 +1007,8 @@ namespace StudioBridge
             yield return new Choice { Title = "/resume", Detail = "Open a past conversation", Run = () => Guard(ShowHistory) };
             if (commands.All(item => item.Title != "/usage"))
                 yield return new Choice { Title = "/usage", Detail = "View account info and usage", Run = ShowUsage };
+            if (commands.All(item => item.Title != "/tasks"))
+                yield return new Choice { Title = "/tasks", Detail = "Open the agent map", Run = () => Guard(() => ShowAgentMap()) };
             yield return new Choice { Title = "/login", Detail = "Sign in to Claude with another account", Run = SignIn };
             yield return new Choice { Title = "/logout", Detail = "Sign out of Claude on this computer", Run = () => Start(SignOutAsync) };
         }
@@ -973,6 +1022,7 @@ namespace StudioBridge
                 case "/model": case "/effort": ShowModels(); return true;
                 case "/resume": Guard(ShowHistory); return true;
                 case "/usage": ShowUsage(); return true;
+                case "/tasks": ShowAgentMap(); return true;
                 case "/login": SignIn(); return true;
                 case "/logout": Start(SignOutAsync); return true;
                 default: return false;
@@ -1342,6 +1392,11 @@ namespace StudioBridge
 
         private void OnSystem(JObject message)
         {
+            if (agents.OnSystem(message, DateTime.UtcNow))
+            {
+                ShowAgents();
+                return;
+            }
             switch ((string)message["subtype"])
             {
                 case "init":
@@ -1422,6 +1477,12 @@ namespace StudioBridge
             var content = message["message"]?["content"];
             if ((string)message["parent_tool_use_id"] is string parent)
             {
+                if (agents.OnMessage(message))
+                {
+                    ShowAgents();
+                    return;
+                }
+                // An older Claude Code does not report its agents, only what they do.
                 if (type != "assistant" || !tools.TryGetValue(parent, out var agent) || !(content is JArray steps)) return;
                 foreach (var step in steps.Where(block => (string)block["type"] == "tool_use")) agent.AddStep(ToolInfo.Name((string)step["name"]));
                 return;
@@ -1475,7 +1536,9 @@ namespace StudioBridge
                         var tool = new ToolView((string)block["name"], input, workspace);
                         if ((string)block["name"] == "ExitPlanMode") tool.ShowPlan((string)input["plan"]);
                         tools[id] = tool;
+                        if (ToolInfo.IsAgent(tool.Tool)) agentViews[id] = tool;
                         Add(tool);
+                        tool.Tag = Time(message);
                         break;
                 }
             }
@@ -1490,13 +1553,21 @@ namespace StudioBridge
                 if (!tools.TryGetValue(id, out var tool)) continue;
                 bool failed = (bool?)result["is_error"] == true;
                 var data = message["tool_use_result"] ?? message["toolUseResult"];
+                if (ToolInfo.IsAgent(tool.Tool) && agents.OnResult(id, tool.Input, data as JObject, failed, ToolView.Plain(result["content"]),
+                    ((DateTime)tool.Tag).ToUniversalTime(), Time(message).ToUniversalTime()) != null)
+                {
+                    tools.Remove(id);
+                    ShowAgents();
+                    continue;
+                }
                 tool.Finish(result["content"], failed, data);
                 if (!failed && ToolInfo.IsEdit(tool.Tool)) NoteChange(tool, data as JObject);
                 tools.Remove(id);
             }
             if (results.Count > 0) return;
             string text = Transcript.UserText(content);
-            if (text.StartsWith("[Request interrupted", StringComparison.Ordinal)) Add(new NoticeView("Interrupted"));
+            if (agents.OnNotice(text, Time(message).ToUniversalTime())) ShowAgents();
+            else if (text.StartsWith("[Request interrupted", StringComparison.Ordinal)) Add(new NoticeView("Interrupted"));
             else if (text.StartsWith("<", StringComparison.Ordinal))
             {
                 // Output of a command that the CLI ran itself. Model changes are already visible in the panel.
@@ -1516,9 +1587,16 @@ namespace StudioBridge
         private void OnResult(JObject message)
         {
             EndLive();
-            foreach (var tool in tools.Values) tool.Abandon();
+            foreach (var tool in tools)
+            {
+                tool.Value.Abandon();
+                agents.Abandon(tool.Key, DateTime.UtcNow);
+            }
             tools.Clear();
-            ClearCards();
+            // Agents in the background go on, and still need their answers.
+            cards.RemoveAll(item => agents.Find(item.Agent)?.IsWorking != true);
+            ShowCard();
+            ShowAgents();
             chatId = (string)message["session_id"] ?? chatId;
             EndReply();
             SetBusy(false);
@@ -1535,6 +1613,106 @@ namespace StudioBridge
             Start(AfterTurnAsync);
         }
 
+        // ---- Agents ----
+
+        /// <summary>Brings everything that shows agents up to date: their lines in the conversation, the button and the map.</summary>
+        private void ShowAgents()
+        {
+            if (cards.RemoveAll(item => agents.Find(item.Agent)?.IsWorking == false) > 0) ShowCard();
+            foreach (var agent in agents.Agents)
+                if (agent.CallId != null && agentViews.TryGetValue(agent.CallId, out var view))
+                    view.ShowAgent(agent, StatusDot.Of(agent, IsWaiting(agent)), AgentText(agent),
+                        () => Guard(() => ShowAgentMap(agent)), () => Start(() => MoveToBackgroundAsync(agent)));
+            agentClock.IsEnabled = !disposed && (agents.Working > 0 || agents.Tasks.Count > 0);
+            (cover.Content as AgentMap)?.Refresh();
+            ShowAgentsButton(roomForAgents);
+            KeepAtEnd();
+        }
+
+        private bool IsWaiting(AgentTask agent) => cards.Any(item => item.Agent == agent.Id);
+
+        private string AgentText(AgentTask agent)
+        {
+            string asks = cards.Count > 0 && cards[0].Agent == agent.Id ? "see the request below" : "its request is queued";
+            string text = IsWaiting(agent) ? "Waiting for your permission: " + asks
+                : agent.IsWorking ? (agent.Background == true ? "Working in the background" : "Working") + (agent.Activity == null ? "" : ": " + agent.Activity)
+                : agent.State == AgentState.Failed && agent.Error != null ? "Failed: " + Transcript.Shorten(agent.Error) : agent.Word(false);
+            var started = agents.Agents.Where(other => IsBelow(other, agent)).ToList();
+            return text + (started.Any(IsWaiting) ? " · an agent it started is waiting for your permission"
+                : !agent.IsWorking && started.Any(other => other.IsWorking) ? " · an agent it started is still working" : "");
+        }
+
+        private static bool IsBelow(AgentTask agent, AgentTask other)
+        {
+            for (var parent = agent.Parent; parent != null && parent != agent; parent = parent.Parent)
+                if (parent == other) return true;
+            return false;
+        }
+
+        /// <summary>The button that counts the working agents, or else the background tasks. Hidden until there are any.</summary>
+        private void ShowAgentsButton(bool full)
+        {
+            int working = agents.Working, tasks = agents.Tasks.Count;
+            int failed = agents.Agents.Count(agent => agent.State == AgentState.Failed && !agent.FailureSeen);
+            string state = agents.Agents.Any(IsWaiting) ? "waiting" : working > 0 ? "running" : failed > 0 ? "failed" : tasks > 0 ? "running" : "idle";
+            string label = working > 0 ? AgentTasks.Count(working, "agent") : failed > 0 ? AgentTasks.Count(failed, "agent") + " failed"
+                : tasks > 0 ? AgentTasks.Count(tasks, "task") : "Agents";
+            string tip = (state == "waiting" ? "An agent is waiting for your permission" : working > 0 ? "Agents are working"
+                : failed > 0 ? "An agent failed" : tasks > 0 ? "Background tasks are running" : "No agents are working") + " · Click to open the agent map";
+            agentsButton.Visibility = agents.Agents.Count + tasks == 0 ? Visibility.Collapsed : Visibility.Visible;
+            string shown = state + label + full;
+            if (shownAgents == shown) return;
+            shownAgents = shown;
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            var dot = new StatusDot(6) { Margin = new Thickness(full ? 0 : 3, 1, full ? 5 : 0, 0) };
+            dot.Show(state);
+            if (!full) row.Children.Add(Icons.Create("agents"));
+            row.Children.Add(dot);
+            if (full) row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+            agentsButton.Content = row;
+            agentsButton.ToolTip = tip;
+            AutomationProperties.SetName(agentsButton, label + " · " + tip);
+        }
+
+        private bool roomForAgents;
+        private string shownAgents;
+
+        private void ShowAgentMap(AgentTask agent = null)
+        {
+            if (workspace == null || !trusted) return;
+            string folder = workspace;
+            popup.Close();
+            ShowCover(new AgentMap(new AgentMapSource
+            {
+                Tasks = agents, Folder = folder, Close = CloseCover,
+                Main = () => (title.Text.Length > 0 ? title.Text : "This session", "Main agent · " + ModelLabel() +
+                    (contextTokens > 0 ? $" · {AgentTasks.Short(contextTokens)} tokens in context" : ""), busy),
+                Waiting = () => cards.Select(item => item.Agent).ToList(),
+                Stop = id => AskAsync("stop_task", ("task_id", id)),
+                ReadOutput = async id => (string)(await AskAsync("get_task_output", ("task_id", id)))["output"],
+                ReadTranscript = item =>
+                {
+                    string chat = chatId;
+                    return Task.Run(() => Transcript.LoadAgent(folder, chat, item.Id));
+                }
+            }, agent));
+            // Opening the map counts as having seen a failure.
+            ShowAgentsButton(roomForAgents);
+
+            System.Threading.Tasks.Task<JObject> AskAsync(string request, params (string, JToken)[] values) =>
+                ClaudeSession.WithinAsync((session ?? throw new InvalidOperationException("Claude Code has stopped.")).RequestAsync(request, values), 15);
+        }
+
+        private async Task MoveToBackgroundAsync(AgentTask agent)
+        {
+            if (session == null) return;
+            JObject answer = null;
+            try { answer = await session.RequestAsync("background_tasks", ("tool_use_id", agent.CallId)); }
+            catch (InvalidOperationException) { }
+            if (answer == null || (bool?)answer["backgrounded"] == false)
+                Status("Couldn’t move this to the background. It may have just finished or already be running in the background.", true);
+        }
+
         private async Task AfterTurnAsync()
         {
             var current = session;
@@ -1547,6 +1725,7 @@ namespace StudioBridge
             try { context = await current.RequestAsync("get_context_usage"); }
             catch (InvalidOperationException) { return; }
             if (current != session || !((double?)context["percentage"] is double percent)) return;
+            contextTokens = (long?)context["totalTokens"] ?? 0;
             ShowContext(percent, $"{Math.Round(percent)}% of the context window used ({(long?)context["totalTokens"]:N0} of {(long?)context["maxTokens"]:N0} tokens)");
         }
 
@@ -1622,6 +1801,7 @@ namespace StudioBridge
         private void ShowContext(double? percent, string tip = "How full the context window is. Known after the first reply.")
         {
             ring.Show(percent ?? 0);
+            if (percent == null) contextTokens = 0;
             ringButton.ToolTip = tip;
             AutomationProperties.SetName(ringButton, tip);
         }
@@ -1700,8 +1880,11 @@ namespace StudioBridge
                 card = new PlanCard(input, Respond);
             }
             else card = new PermissionCard(request, workspace, Respond, (tool, proposed) => Guard(() => Compare(tool, proposed)));
-            cards.Add((id, card));
+            string agent = (string)request["agent_id"];
+            if (agent != null) card.ShowAgent(agents.Find(agent)?.Description);
+            cards.Add((id, card, agent));
             ShowCard();
+            ShowAgents();
         }
 
         /// <summary>Shows the oldest open request. The rest wait their turn.</summary>
@@ -1724,6 +1907,7 @@ namespace StudioBridge
         {
             cards.RemoveAll(item => item.Id == id);
             ShowCard();
+            ShowAgents();
         }
 
         private void ClearCards()

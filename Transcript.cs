@@ -139,6 +139,18 @@ namespace StudioBridge
             return result;
         }
 
+        /// <summary>Returns the messages inside an agent of the session, oldest first.</summary>
+        internal static List<JObject> LoadAgent(string workspace, string id, string agentId)
+        {
+            if (!Regex.IsMatch(agentId, "^[A-Za-z0-9_-]{1,128}$")) throw new ArgumentException("Invalid agent id.", nameof(agentId));
+            var result = new List<JObject>();
+            using var reader = new StreamReader(Open(Path.Combine(Folder(workspace), id, "subagents", "agent-" + agentId + ".jsonl")), Encoding.UTF8);
+            string line;
+            while ((line = reader.ReadLine()) != null)
+                if (ClaudeSession.Parse(line) is JObject entry && IsShown(entry)) result.Add(entry);
+            return result;
+        }
+
         private static bool IsShown(JObject entry)
         {
             string type = (string)entry["type"];

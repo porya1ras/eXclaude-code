@@ -44,6 +44,14 @@ namespace StudioBridge
             PreviewKeyDown += OnKey;
         }
 
+        /// <summary>Says which agent asks, since several can work at the same time.</summary>
+        internal void ShowAgent(string name)
+        {
+            var line = Ui.Label(name == null ? "From an agent" : $"From agent “{name}”", 12, "Sb.Muted");
+            line.Margin = new Thickness(0, 0, 0, 3);
+            Body.Children.Insert(0, line);
+        }
+
         private void OnKey(object sender, KeyEventArgs e)
         {
             if (Keyboard.Modifiers != ModifierKeys.None) return;

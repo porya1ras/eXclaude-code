@@ -147,6 +147,7 @@ namespace StudioBridge
     internal static class ToolInfo
     {
         internal static bool IsEdit(string tool) => tool == "Edit" || tool == "MultiEdit" || tool == "Write" || tool == "NotebookEdit";
+        internal static bool IsAgent(string tool) => tool == "Agent" || tool == "Task";
         internal static bool IsShell(string tool) => tool == "Bash" || tool == "PowerShell";
         internal static string FilePath(JObject input) => (string)input["file_path"] ?? (string)input["notebook_path"];
 
@@ -226,6 +227,9 @@ namespace StudioBridge
         private readonly TextBlock summary = Ui.Label("", 12, "Sb.Muted");
         private readonly ContentControl detail = new ContentControl { Focusable = false };
         private readonly Grid shell = new Grid();
+        private AgentLine agentLine;
+        private string agentState;
+        private string agentReport;
         private int steps;
 
         internal ToolView(string tool, JObject input, string folder) : base("Sb.Muted")
@@ -297,6 +301,27 @@ namespace StudioBridge
             Summarize($"{steps} tool {(steps == 1 ? "use" : "uses")} · {name}");
         }
 
+        /// <summary>Shows how the agent that this call started is doing, and its report once it is done.</summary>
+        internal void ShowAgent(AgentTask agent, string state, string text, Action open, Action moveToBackground)
+        {
+            if (agentLine == null)
+            {
+                Summarize("");
+                agentLine = new AgentLine(open, moveToBackground);
+                Body.Children.Insert(1, agentLine);
+            }
+            agentLine.Show(agent, state, text);
+            if (agentState != state)
+            {
+                agentState = state;
+                SetDot(state == "idle" ? "Sb.Good" : state == "running" ? "Sb.Muted" : StatusDot.Color(state), state == "running" || state == "waiting");
+            }
+            string report = agent.State == AgentState.Finished ? agent.Report : null;
+            if (report == agentReport) return;
+            agentReport = report;
+            detail.Content = report == null ? null : Collapsed("report", AgentMap.ReportView(report));
+        }
+
         internal void Finish(JToken content, bool error, JToken data)
         {
             SetDot(error ? "Sb.Error" : "Sb.Good", false);
@@ -331,14 +356,14 @@ namespace StudioBridge
             if (output.Length == 0) return;
             int lines = Diff.Lines(output).Length;
             if (tool == "Read") Summarize(Diff.Count((int?)(data as JObject)?.SelectToken("file.numLines") ?? lines));
-            else if (tool == "Task" || tool == "Agent") ShowCollapsed(steps > 0 ? $"Done · {steps} tool {(steps == 1 ? "use" : "uses")}" : "Done", output);
+            else if (ToolInfo.IsAgent(tool)) ShowCollapsed(steps > 0 ? $"Done · {steps} tool {(steps == 1 ? "use" : "uses")}" : "Done", output);
             else ShowCollapsed(lines == 1 && output.Length < 120 ? output : Diff.Count(lines) + " of output", lines == 1 && output.Length < 120 ? null : output);
         }
 
         /// <summary>Marks a call that never got a result, because the request ended first.</summary>
         internal void Abandon() => SetDot("Sb.Muted", false);
 
-        private static string Plain(JToken content)
+        internal static string Plain(JToken content)
         {
             if (!(content is JArray blocks)) return (string)content ?? "";
             return string.Join("\n", blocks.Select(block => (string)block["type"] == "text" ? (string)block["text"] : "[" + (string)block["type"] + "]"));
@@ -377,21 +402,27 @@ namespace StudioBridge
             if (output == null) return;
             var box = Ui.Box(Ui.Code(Limit(output), 260));
             box.Padding = new Thickness(8, 5, 8, 6);
+            detail.Content = Collapsed("output", box);
+        }
+
+        /// <summary>A box that stays closed until the person asks for it.</summary>
+        private static StackPanel Collapsed(string name, Border box)
+        {
             box.Margin = new Thickness(0, 5, 0, 2);
             box.Visibility = Visibility.Collapsed;
-            var toggle = Ui.TextButton("Show output", () => { }, "Sb.Small");
+            var toggle = Ui.TextButton("Show " + name, () => { }, "Sb.Small");
             toggle.HorizontalAlignment = HorizontalAlignment.Left;
             toggle.Padding = new Thickness(0, 1, 6, 2);
             toggle.Click += (s, e) =>
             {
                 bool open = box.Visibility != Visibility.Visible;
                 box.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-                toggle.Content = open ? "Hide output" : "Show output";
+                toggle.Content = (open ? "Hide " : "Show ") + name;
             };
             var stack = new StackPanel();
             stack.Children.Add(toggle);
             stack.Children.Add(box);
-            detail.Content = stack;
+            return stack;
         }
 
         private void ShowShell(string command)
