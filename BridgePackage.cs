@@ -13,6 +13,9 @@ namespace StudioBridge
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
     [ProvideMenuResource("Menus.ctmenu", 1)]
     [ProvideToolWindow(typeof(ChatWindow), Style = VsDockStyle.Tabbed, Window = ToolWindowGuids80.SolutionExplorer)]
+    // The button in the Git Changes window must be there before anyone uses the chat.
+    [ProvideAutoLoad(VSConstants.UICONTEXT.RepositoryOpen_string, PackageAutoLoadFlags.BackgroundLoad)]
+    [ProvideAutoLoad(VSConstants.UICONTEXT.SolutionExists_string, PackageAutoLoadFlags.BackgroundLoad)]
     public sealed class BridgePackage : AsyncPackage
     {
         private static readonly Guid Commands = new Guid("BC93CB32-F39D-49F5-9BC3-24EC7DF6BA58");
@@ -55,6 +58,7 @@ namespace StudioBridge
             Add(0x0161, () => Questions.Commit(false));
             Add(0x0162, Questions.Changes);
             Add(0x0163, Questions.CommitMessage);
+            CommitButton.Attach();
         }
 
         /// <summary>Asks a question in the chat. Editor parts can call this before the package is loaded.</summary>

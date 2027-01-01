@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -104,13 +105,20 @@ namespace StudioBridge
 
         internal static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-        private static Task<(int Code, string Output, string Error)> RunAsync(string arguments, string directory) => Task.Run(async () =>
+        /// <summary>True if the message of Claude Code says that nobody is signed in.</summary>
+        internal static bool IsSignedOut(string failure) =>
+            Regex.IsMatch(failure, @"/login|auth login|not logged in|authenticat", RegexOptions.IgnoreCase);
+
+        /// <summary>Runs one command of Claude Code to its end. Canceling stops it; what it wrote until then is still returned.</summary>
+        internal static Task<(int Code, string Output, string Error)> RunAsync(string arguments, string directory,
+            string input = null, int seconds = 30, CancellationToken token = default) => Task.Run(async () =>
         {
             using var command = Process.Start(new ProcessStartInfo(FindExecutable(), arguments)
             {
                 WorkingDirectory = directory,
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                RedirectStandardInput = input != null,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8,
@@ -118,15 +126,33 @@ namespace StudioBridge
             }) ?? throw new InvalidOperationException("Could not launch Claude Code.");
             var output = command.StandardOutput.ReadToEndAsync();
             var error = command.StandardError.ReadToEndAsync();
-            try { await WithinAsync(Task.WhenAll(output, error), 30).ConfigureAwait(false); }
+            using var stop = token.Register(Kill);
+            if (input != null) _ = SendAsync();
+            try { await WithinAsync(Task.WhenAll(output, error), seconds).ConfigureAwait(false); }
             catch (TimeoutException)
             {
-                try { command.Kill(); }
-                catch (InvalidOperationException) { }
+                Kill();
                 throw;
             }
             command.WaitForExit();
             return (command.ExitCode, (await output.ConfigureAwait(false)).Trim(), (await error.ConfigureAwait(false)).Trim());
+
+            void Kill()
+            {
+                try { command.Kill(); }
+                catch (Exception failure) when (failure is InvalidOperationException || failure is System.ComponentModel.Win32Exception) { }
+            }
+            async Task SendAsync()
+            {
+                try
+                {
+                    var bytes = Encoding.UTF8.GetBytes(input);
+                    using var stream = command.StandardInput.BaseStream;
+                    await stream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+                }
+                // The process has ended. Its output says why.
+                catch (Exception failure) when (failure is IOException || failure is ObjectDisposedException || failure is InvalidOperationException) { }
+            }
         });
 
         /// <summary>Waits for an answer, but not forever.</summary>

@@ -651,7 +651,7 @@ namespace StudioBridge
             ShowAgents();
             SetBusy(false);
             if (failure == null) return;
-            bool signedOut = Regex.IsMatch(failure, @"/login|auth login|not logged in|authenticat", RegexOptions.IgnoreCase);
+            bool signedOut = ClaudeSession.IsSignedOut(failure);
             Add(signedOut ? new NoticeView(failure, true, "Sign in to Claude Code", SignIn) : new NoticeView(failure, true));
         }
 
