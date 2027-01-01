@@ -210,8 +210,9 @@ namespace StudioBridge
             pinned.MaxWidth = 860;
             pinned.Margin = new Thickness(16, 0, 16, 0);
             empty.Margin = new Thickness(28, 0, 28, 0);
-            area.Children.Add(empty);
             area.Children.Add(scroll);
+            // Above the scroll viewer, which takes every click in its area, even where it is transparent.
+            area.Children.Add(empty);
             area.Children.Add(pinned);
             area.ClipToBounds = true;
             return area;

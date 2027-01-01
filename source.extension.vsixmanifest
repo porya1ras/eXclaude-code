@@ -2,7 +2,7 @@
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011"
                  xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Id="StudioBridge.ded38d20-376e-4347-a599-de0ac54471d2" Version="0.2.0" Language="en-US" Publisher="eXclaude code" />
+    <Identity Id="StudioBridge.ded38d20-376e-4347-a599-de0ac54471d2" Version="0.2.1" Language="en-US" Publisher="eXclaude code" />
     <DisplayName>eXclaude code</DisplayName>
     <Description xml:space="preserve">Work with Claude Code in Visual Studio: chat, review and approve edits and commands, plan changes, and resume past sessions.</Description>
   </Metadata>
