@@ -21,7 +21,7 @@ namespace StudioBridge
         private const int Edge = 96 * 1024;
         // Blocks that editors and the CLI add around what the person typed.
         private static readonly Regex Injected = new Regex(
-            @"<(ide_selection|ide_opened_file|ide_diagnostics|system-reminder|command-message|local-command-caveat)>.*?</\1>", RegexOptions.Singleline);
+            @"<(ide_selection|ide_opened_file|ide_diagnostics|ide_context|system-reminder|command-message|local-command-caveat)>.*?</\1>", RegexOptions.Singleline);
 
         internal static string Folder(string workspace)
         {

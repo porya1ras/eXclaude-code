@@ -852,6 +852,31 @@ namespace StudioBridge
             prompt.Focus();
         }
 
+        /// <summary>Asks a question that comes from a button elsewhere in Visual Studio. A message that is being written stays.</summary>
+        internal void Ask(Question question)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            Poll();
+            Guard(() =>
+            {
+                var items = new List<(string Label, string Icon, JObject Block)>();
+                if (question.Details != null) items.Add((question.Label, question.Icon, TextBlockOf("<ide_context>" + question.Details + "</ide_context>")));
+                bool signingIn = cover.Content is SignInView;
+                if (question.Sends && workspace != null && trusted && !signingIn)
+                {
+                    popup.Close();
+                    ShowCover(null);
+                    // The question says itself which code it is about.
+                    Post(question.Text, items, false);
+                    return;
+                }
+                // Also when the folder is not trusted yet or nobody is signed in: then it waits in the message box.
+                attached.AddRange(items);
+                ShowChips();
+                Insert(question.Text + " ");
+            });
+        }
+
         internal void Shutdown()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
@@ -1306,28 +1331,34 @@ namespace StudioBridge
                 prompt.Clear();
                 return;
             }
+            Post(text, attached, includeEditor);
+            attached.Clear();
+            ShowChips();
+            prompt.Clear();
+        }
+
+        private void Post(string text, List<(string Label, string Icon, JObject Block)> items, bool withEditor)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
             Status("");
             EditorContext.SaveDocuments(workspace);
             var content = new JArray();
-            var labels = attached.Select(item => item.Label).ToList();
+            var labels = items.Select(item => item.Label).ToList();
             // A slash command must be the first thing in the message, so it goes without the editor context.
             bool command = text.StartsWith("/", StringComparison.Ordinal);
-            if (!command && includeEditor && editor != null)
+            if (!command && withEditor && editor != null)
             {
                 content.Add(TextBlockOf(EditorText(editor)));
                 labels.Insert(0, Path.GetFileName(editor.Path) + (editor.HasSelection ? $" L{editor.StartLine}–{editor.EndLine}" : ""));
             }
-            if (!command) foreach (var item in attached) content.Add(item.Block);
+            if (!command) foreach (var item in items) content.Add(item.Block);
             if (text.Length > 0) content.Add(TextBlockOf(text));
-            if (command) foreach (var item in attached) content.Add(item.Block);
+            if (command) foreach (var item in items) content.Add(item.Block);
             EnsureSession().SendUser(content);
 
             if (chatId == null && messages.Children.Count == 0 && text.Length > 0) SetTitle(Transcript.Shorten(text));
             Add(new UserMessageView(text, labels));
-            attached.Clear();
             suggestion = null;
-            ShowChips();
-            prompt.Clear();
             working.Text = "Thinking…";
             SetBusy(true);
             scroll.ScrollToEnd();

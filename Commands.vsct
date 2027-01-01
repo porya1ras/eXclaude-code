@@ -1,12 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
 <CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable">
   <Commands package="BridgePackage">
+    <Menus>
+      <Menu guid="BridgeCommands" id="EditorActionsMenu" priority="0x0110" type="Menu">
+        <Parent guid="BridgeCommands" id="EditorGroup" />
+        <Strings><ButtonText>eXclaude code Actions</ButtonText></Strings>
+      </Menu>
+    </Menus>
     <Groups>
       <Group guid="BridgeCommands" id="ToolsGroup" priority="0x0800">
         <Parent guid="ShellMenu" id="ToolsMenu" />
       </Group>
       <Group guid="BridgeCommands" id="EditorGroup" priority="0x0600">
         <Parent guid="ShellMenu" id="EditorMenu" />
+      </Group>
+      <Group guid="BridgeCommands" id="EditorActionsGroup" priority="0x0100">
+        <Parent guid="BridgeCommands" id="EditorActionsMenu" />
+      </Group>
+      <Group guid="BridgeCommands" id="EditorChatGroup" priority="0x0200">
+        <Parent guid="BridgeCommands" id="EditorActionsMenu" />
+      </Group>
+      <Group guid="BridgeCommands" id="ErrorListGroup" priority="0x0050">
+        <Parent guid="ShellMenu" id="ErrorListMenu" />
+      </Group>
+      <!-- The Output window has no menu of its own. It shows the one for lists of results, as Find Results does. -->
+      <Group guid="BridgeCommands" id="OutputGroup" priority="0x0050">
+        <Parent guid="ShellMenu" id="ResultsListMenu" />
+      </Group>
+      <!-- Also placed in the other variable windows below. -->
+      <Group guid="BridgeCommands" id="VariableGroup" priority="0x0050">
+        <Parent guid="DebuggerMenus" id="WatchMenu" />
+      </Group>
+      <Group guid="BridgeCommands" id="DataTipGroup" priority="0x0050">
+        <Parent guid="DebuggerMenus" id="DataTipMenu" />
+      </Group>
+      <Group guid="BridgeCommands" id="CallStackGroup" priority="0x0050">
+        <Parent guid="DebuggerMenus" id="CallStackMenu" />
+      </Group>
+      <Group guid="BridgeCommands" id="TestGroup" priority="0x0050">
+        <Parent guid="TestExplorerMenus" id="TestMenu" />
+      </Group>
+      <Group guid="BridgeCommands" id="CommitGroup" priority="0x0050">
+        <Parent guid="GitMenus" id="CommitMenu" />
+      </Group>
+      <Group guid="BridgeCommands" id="GitGroup" priority="0x0900">
+        <Parent guid="GitMenus" id="GitMenu" />
       </Group>
     </Groups>
     <Buttons>
@@ -18,19 +56,152 @@
         <Parent guid="BridgeCommands" id="EditorGroup" />
         <Strings><ButtonText>Ask eXclaude code about Selection</ButtonText></Strings>
       </Button>
+
+      <Button guid="BridgeCommands" id="Explain" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="EditorActionsGroup" />
+        <Strings><ButtonText>Explain</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="ReviewSelection" priority="0x0200" type="Button">
+        <Parent guid="BridgeCommands" id="EditorActionsGroup" />
+        <Strings><ButtonText>Review Selection</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="OptimizeSelection" priority="0x0300" type="Button">
+        <Parent guid="BridgeCommands" id="EditorActionsGroup" />
+        <Strings><ButtonText>Optimize Selection</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="GenerateComments" priority="0x0400" type="Button">
+        <Parent guid="BridgeCommands" id="EditorActionsGroup" />
+        <Strings><ButtonText>Generate Comments</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="GenerateTests" priority="0x0500" type="Button">
+        <Parent guid="BridgeCommands" id="EditorActionsGroup" />
+        <Strings><ButtonText>Generate Tests</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="AddToChat" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="EditorChatGroup" />
+        <Strings><ButtonText>Add to Chat</ButtonText></Strings>
+      </Button>
+
+      <Button guid="BridgeCommands" id="ExplainError" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="ErrorListGroup" />
+        <Strings><ButtonText>Explain with eXclaude code</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="FixError" priority="0x0200" type="Button">
+        <Parent guid="BridgeCommands" id="ErrorListGroup" />
+        <Strings><ButtonText>Fix with eXclaude code</ButtonText></Strings>
+      </Button>
+
+      <Button guid="BridgeCommands" id="ExplainOutput" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="OutputGroup" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <Strings><ButtonText>Explain with eXclaude code</ButtonText></Strings>
+      </Button>
+
+      <Button guid="BridgeCommands" id="AskVariable" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="VariableGroup" />
+        <Strings><ButtonText>Ask eXclaude code</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="AskDataTip" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="DataTipGroup" />
+        <Strings><ButtonText>Ask eXclaude code</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="AnalyzeCallStack" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="CallStackGroup" />
+        <Strings><ButtonText>Analyze Call Stack with eXclaude code</ButtonText></Strings>
+      </Button>
+
+      <Button guid="BridgeCommands" id="ExplainTest" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="TestGroup" />
+        <Strings><ButtonText>Explain Failure with eXclaude code</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="DebugTest" priority="0x0200" type="Button">
+        <Parent guid="BridgeCommands" id="TestGroup" />
+        <Strings><ButtonText>Debug with eXclaude code</ButtonText></Strings>
+      </Button>
+
+      <Button guid="BridgeCommands" id="ReviewCommit" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="CommitGroup" />
+        <Strings><ButtonText>Review Commit with eXclaude code</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="AddCommit" priority="0x0200" type="Button">
+        <Parent guid="BridgeCommands" id="CommitGroup" />
+        <Strings><ButtonText>Add to eXclaude code Chat</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="ReviewChanges" priority="0x0100" type="Button">
+        <Parent guid="BridgeCommands" id="GitGroup" />
+        <Strings><ButtonText>Review Changes with eXclaude code</ButtonText></Strings>
+      </Button>
+      <Button guid="BridgeCommands" id="CommitMessage" priority="0x0200" type="Button">
+        <Parent guid="BridgeCommands" id="GitGroup" />
+        <Strings><ButtonText>Write Commit Message with eXclaude code</ButtonText></Strings>
+      </Button>
     </Buttons>
   </Commands>
+  <CommandPlacements>
+    <CommandPlacement guid="BridgeCommands" id="VariableGroup" priority="0x0050">
+      <Parent guid="DebuggerMenus" id="LocalsMenu" />
+    </CommandPlacement>
+    <CommandPlacement guid="BridgeCommands" id="VariableGroup" priority="0x0050">
+      <Parent guid="DebuggerMenus" id="AutosMenu" />
+    </CommandPlacement>
+  </CommandPlacements>
   <Symbols>
     <GuidSymbol name="ShellMenu" value="{D309F791-903F-11D0-9EFC-00A0C911004F}">
       <IDSymbol name="ToolsMenu" value="0x0085" />
+      <IDSymbol name="ErrorListMenu" value="0x0405" />
       <IDSymbol name="EditorMenu" value="0x040D" />
+      <IDSymbol name="ResultsListMenu" value="0x0411" />
+    </GuidSymbol>
+    <GuidSymbol name="DebuggerMenus" value="{C9DD4A58-47FB-11D2-83E7-00C04F9902C1}">
+      <IDSymbol name="WatchMenu" value="0x0500" />
+      <IDSymbol name="LocalsMenu" value="0x0501" />
+      <IDSymbol name="AutosMenu" value="0x0502" />
+      <IDSymbol name="CallStackMenu" value="0x0504" />
+      <IDSymbol name="DataTipMenu" value="0x050A" />
+    </GuidSymbol>
+    <!-- The menus of Test Explorer and Git are not in the headers of the Visual Studio SDK. Without them, only these buttons are missing. -->
+    <GuidSymbol name="TestExplorerMenus" value="{1E198C22-5980-4E7E-92F3-F73168D1FB63}">
+      <IDSymbol name="TestMenu" value="0x0002" />
+    </GuidSymbol>
+    <GuidSymbol name="GitMenus" value="{57735D06-C920-4415-A2E0-7D6E6FBDFA99}">
+      <IDSymbol name="GitMenu" value="0xF000" />
+      <IDSymbol name="CommitMenu" value="0xF040" />
     </GuidSymbol>
     <GuidSymbol name="BridgePackage" value="{E1D97CDA-A3F4-42FD-9393-B38A0CA64061}" />
     <GuidSymbol name="BridgeCommands" value="{BC93CB32-F39D-49F5-9BC3-24EC7DF6BA58}">
       <IDSymbol name="ToolsGroup" value="0x1020" />
       <IDSymbol name="EditorGroup" value="0x1021" />
+      <IDSymbol name="EditorActionsMenu" value="0x1022" />
+      <IDSymbol name="EditorActionsGroup" value="0x1023" />
+      <IDSymbol name="EditorChatGroup" value="0x1024" />
+      <IDSymbol name="ErrorListGroup" value="0x1025" />
+      <IDSymbol name="OutputGroup" value="0x1026" />
+      <IDSymbol name="VariableGroup" value="0x1027" />
+      <IDSymbol name="DataTipGroup" value="0x1028" />
+      <IDSymbol name="CallStackGroup" value="0x1029" />
+      <IDSymbol name="TestGroup" value="0x102A" />
+      <IDSymbol name="CommitGroup" value="0x102B" />
+      <IDSymbol name="GitGroup" value="0x102C" />
       <IDSymbol name="ShowPanel" value="0x0100" />
       <IDSymbol name="AskSelection" value="0x0101" />
+      <IDSymbol name="Explain" value="0x0110" />
+      <IDSymbol name="ReviewSelection" value="0x0111" />
+      <IDSymbol name="OptimizeSelection" value="0x0112" />
+      <IDSymbol name="GenerateComments" value="0x0113" />
+      <IDSymbol name="GenerateTests" value="0x0114" />
+      <IDSymbol name="AddToChat" value="0x0115" />
+      <IDSymbol name="ExplainError" value="0x0120" />
+      <IDSymbol name="FixError" value="0x0121" />
+      <IDSymbol name="ExplainOutput" value="0x0130" />
+      <IDSymbol name="AskVariable" value="0x0140" />
+      <IDSymbol name="AskDataTip" value="0x0141" />
+      <IDSymbol name="AnalyzeCallStack" value="0x0142" />
+      <IDSymbol name="ExplainTest" value="0x0150" />
+      <IDSymbol name="DebugTest" value="0x0151" />
+      <IDSymbol name="ReviewCommit" value="0x0160" />
+      <IDSymbol name="AddCommit" value="0x0161" />
+      <IDSymbol name="ReviewChanges" value="0x0162" />
+      <IDSymbol name="CommitMessage" value="0x0163" />
     </GuidSymbol>
   </Symbols>
 </CommandTable>

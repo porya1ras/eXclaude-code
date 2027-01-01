@@ -61,7 +61,7 @@ namespace StudioBridge
         private static void AppendDiagnostic(StringBuilder output, EnvDTE80.ErrorItem item)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            output.AppendLine($"{item.Project} · {Path.GetFileName(item.FileName)} ({item.Line},{item.Column}) — {item.Description}");
+            output.AppendLine($"{item.Project} · {item.FileName} ({item.Line},{item.Column}) — {item.Description}");
         }
 
         /// <summary>The document and selection in the last active text editor, or null if there is none.</summary>
@@ -73,6 +73,7 @@ namespace StudioBridge
             if (ErrorHandler.Failed(view.GetBuffer(out IVsTextLines buffer)) || !(buffer is IPersistFileFormat document)) return null;
             if (ErrorHandler.Failed(document.GetCurFile(out string path, out _)) || string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return null;
             var state = new EditorState { Path = Path.GetFullPath(path), Selection = "" };
+            if (ErrorHandler.Succeeded(view.GetCaretPos(out int caretLine, out _))) state.CaretLine = caretLine + 1;
             if (ErrorHandler.Failed(view.GetSelection(out int startLine, out int startColumn, out int endLine, out int endColumn))) return state;
             if (startLine > endLine)
             {
@@ -166,6 +167,9 @@ namespace StudioBridge
     {
         internal string Path { get; set; }
         internal string Selection { get; set; }
+        internal int CaretLine { get; set; }
+
+        /// <summary>The lines are 0 without a selection.</summary>
         internal int StartLine { get; set; }
         internal int EndLine { get; set; }
         internal bool HasSelection => Selection.Length > 0;
