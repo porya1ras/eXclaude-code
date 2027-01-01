@@ -10,6 +10,7 @@
     <IncludeDebugSymbolsInVSIXContainer>false</IncludeDebugSymbolsInVSIXContainer>
     <CopyBuildOutputToOutputDirectory>true</CopyBuildOutputToOutputDirectory>
     <CreateVsixContainer>true</CreateVsixContainer>
+    <TargetVsixContainerName>eXclaude code.vsix</TargetVsixContainerName>
     <DeployExtension Condition="'$(Configuration)'=='Release'">false</DeployExtension>
     <StartAction>Program</StartAction>
     <StartProgram>$(DevEnvDir)devenv.exe</StartProgram>

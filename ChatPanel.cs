@@ -148,7 +148,7 @@ namespace StudioBridge
 
         private FrameworkElement BuildHeader()
         {
-            var name = Ui.Label("Claude Code", 13, "Sb.Body");
+            var name = Ui.Label("eXclaude code", 13, "Sb.Body");
             name.VerticalAlignment = VerticalAlignment.Center;
             var line = new Border { Width = 1, Height = 16, Margin = new Thickness(5, 0, 5, 0) };
             line.SetResourceReference(Border.BackgroundProperty, "Sb.Border");
@@ -1453,7 +1453,7 @@ namespace StudioBridge
             if (id == null) return;
             if ((string)request?["subtype"] != "can_use_tool" || !(request["input"] is JObject input))
             {
-                current?.Refuse(id, "Studio Bridge does not support this request.");
+                current?.Refuse(id, "eXclaude code does not support this request.");
                 return;
             }
             void Respond(JObject response)

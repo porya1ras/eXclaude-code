@@ -12,11 +12,11 @@
     <Buttons>
       <Button guid="BridgeCommands" id="ShowPanel" priority="0x0100" type="Button">
         <Parent guid="BridgeCommands" id="ToolsGroup" />
-        <Strings><ButtonText>Studio Bridge for Claude Code</ButtonText></Strings>
+        <Strings><ButtonText>eXclaude code</ButtonText></Strings>
       </Button>
       <Button guid="BridgeCommands" id="AskSelection" priority="0x0100" type="Button">
         <Parent guid="BridgeCommands" id="EditorGroup" />
-        <Strings><ButtonText>Ask Claude Code about Selection</ButtonText></Strings>
+        <Strings><ButtonText>Ask eXclaude code about Selection</ButtonText></Strings>
       </Button>
     </Buttons>
   </Commands>

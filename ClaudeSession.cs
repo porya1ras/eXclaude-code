@@ -81,7 +81,7 @@ namespace StudioBridge
             var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin",
                 Path.DirectorySeparatorChar == '\\' ? "claude.exe" : "claude");
             if (File.Exists(installed)) return installed;
-            throw new FileNotFoundException("claude.exe is missing. Reinstall Studio Bridge or install Claude Code.", bundled);
+            throw new FileNotFoundException("claude.exe is missing. Reinstall eXclaude code or install Claude Code.", bundled);
         }
 
         internal static void SignIn()

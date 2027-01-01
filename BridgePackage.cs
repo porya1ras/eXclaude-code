@@ -37,7 +37,7 @@ namespace StudioBridge
             }
             catch (Exception error)
             {
-                VsShellUtilities.ShowMessageBox(this, error.Message, "Studio Bridge",
+                VsShellUtilities.ShowMessageBox(this, error.Message, "eXclaude code",
                     OLEMSGICON.OLEMSGICON_WARNING, OLEMSGBUTTON.OLEMSGBUTTON_OK, OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
             }
         }
@@ -50,7 +50,7 @@ namespace StudioBridge
 
         public ChatWindow() : base(null)
         {
-            Caption = "Studio Bridge";
+            Caption = "eXclaude code";
             Content = Panel = new ChatPanel { ToggleExpanded = ToggleExpanded };
         }
 
