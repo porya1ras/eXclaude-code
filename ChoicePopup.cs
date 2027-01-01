@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -31,6 +32,24 @@ namespace StudioBridge
         }
     }
 
+    /// <summary>What a tab shows: its choices, or a message with something to do about it.</summary>
+    internal sealed class ChoicePage
+    {
+        internal List<Choice> Choices { get; set; } = new List<Choice>();
+        internal string Message { get; set; }
+        internal string Action { get; set; }
+
+        /// <summary>What the action does. Null loads the tab again.</summary>
+        internal Action Run { get; set; }
+    }
+
+    internal sealed class ChoiceTab
+    {
+        internal string Title { get; set; }
+        internal string Icon { get; set; }
+        internal Func<Task<ChoicePage>> Load { get; set; }
+    }
+
     /// <summary>The one list behind every menu: commands, files, sessions, models and modes.</summary>
     internal sealed class ChoicePopup
     {
@@ -40,9 +59,14 @@ namespace StudioBridge
         private readonly Border searchFrame;
         private readonly ListBox list = new ListBox { MaxHeight = 320, Focusable = false };
         private readonly Border frame;
+        private readonly UniformGrid tabRow = new UniformGrid { Rows = 1 };
+        private readonly Border tabFrame;
+        private readonly StackPanel note = new StackPanel { Margin = new Thickness(12, 14, 12, 16), Visibility = Visibility.Collapsed };
         private readonly Stopwatch closed = Stopwatch.StartNew();
         private UIElement owner;
         private List<Choice> choices = new List<Choice>();
+        private ChoiceTab[] tabs = new ChoiceTab[0];
+        private ChoiceTab shownTab;
 
         internal ChoicePopup(Panel host)
         {
@@ -51,9 +75,14 @@ namespace StudioBridge
             ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
             searchFrame = Ui.Box(search, "Sb.Input");
             searchFrame.Margin = new Thickness(0, 0, 0, 4);
+            tabFrame = Ui.Box(tabRow);
+            tabFrame.Padding = new Thickness(2);
+            tabFrame.Margin = new Thickness(0, 0, 0, 4);
             var stack = new StackPanel();
+            stack.Children.Add(tabFrame);
             stack.Children.Add(searchFrame);
             stack.Children.Add(list);
+            stack.Children.Add(note);
             frame = Ui.Box(stack, "Sb.Menu");
             frame.Padding = new Thickness(4);
             frame.Focusable = true;
@@ -61,7 +90,11 @@ namespace StudioBridge
             popup.Child = frame;
             search.TextChanged += (s, e) => Filter(search.Text.Trim());
             frame.PreviewKeyDown += (s, e) => e.Handled = HandleKey(e.Key);
-            popup.Closed += (s, e) => closed.Restart();
+            popup.Closed += (s, e) =>
+            {
+                closed.Restart();
+                shownTab = null;
+            };
             popup.Opened += (s, e) =>
             {
                 if (popup.StaysOpen) return;
@@ -84,6 +117,85 @@ namespace StudioBridge
             popup.IsOpen = true;
         }
 
+        /// <summary>Opens as a searchable menu with tabs. Each tab loads its choices when it is shown.</summary>
+        internal void OpenTabs(UIElement target, PlacementMode placement, double width, params ChoiceTab[] pages)
+        {
+            if (owner == target && closed.ElapsedMilliseconds < 200) return;
+            Open(target, placement, new Choice[0], width, false);
+            searchFrame.Visibility = Visibility.Visible;
+            search.Clear();
+            popup.IsOpen = true;
+            tabs = pages;
+            ShowTab(tabs[0]);
+        }
+
+#pragma warning disable VSTHRD100 // It catches every exception itself.
+        private async void ShowTab(ChoiceTab tab)
+#pragma warning restore VSTHRD100
+        {
+            shownTab = tab;
+            tabFrame.Visibility = Visibility.Visible;
+            tabRow.Children.Clear();
+            foreach (var item in tabs)
+            {
+                var label = new StackPanel { Orientation = Orientation.Horizontal };
+                var icon = Icons.Create(item.Icon, 14);
+                icon.Margin = new Thickness(0, 0, 5, 0);
+                label.Children.Add(icon);
+                label.Children.Add(new TextBlock { Text = item.Title, VerticalAlignment = VerticalAlignment.Center });
+                var button = new Button { Content = label };
+                button.SetResourceReference(FrameworkElement.StyleProperty, "Sb.Small");
+                button.Focusable = false;
+                button.FontSize = 12;
+                button.Padding = new Thickness(6, 3, 6, 4);
+                if (item == tab)
+                {
+                    button.SetResourceReference(Control.BackgroundProperty, "Sb.Hover");
+                    button.SetResourceReference(Control.ForegroundProperty, "Sb.Text");
+                }
+                AutomationProperties.SetName(button, item.Title + (item == tab ? ", selected" : ""));
+                button.Click += (s, e) => ShowTab(item);
+                tabRow.Children.Add(button);
+            }
+            ShowPage(new ChoicePage { Message = "Loading sessions…" });
+            ChoicePage page;
+            try { page = await tab.Load(); }
+            catch (OperationCanceledException) { page = new ChoicePage { Message = "Stopped.", Action = "Try again" }; }
+            catch (Exception error) { page = new ChoicePage { Message = error.Message, Action = "Try again" }; }
+            if (shownTab == tab) ShowPage(page);
+        }
+
+        private void ShowPage(ChoicePage page)
+        {
+            choices = page.Choices;
+            note.Children.Clear();
+            note.Visibility = page.Message == null ? Visibility.Collapsed : Visibility.Visible;
+            if (page.Message != null)
+            {
+                var text = Ui.Label(page.Message, 12, "Sb.Muted");
+                text.TextAlignment = TextAlignment.Center;
+                note.Children.Add(text);
+                if (page.Action != null)
+                {
+                    var tab = shownTab;
+                    var button = Ui.TextButton(page.Action, () =>
+                    {
+                        if (page.Run == null)
+                        {
+                            ShowTab(tab);
+                            return;
+                        }
+                        popup.IsOpen = false;
+                        page.Run();
+                    });
+                    button.HorizontalAlignment = HorizontalAlignment.Center;
+                    button.Margin = new Thickness(0, 10, 0, 0);
+                    note.Children.Add(button);
+                }
+            }
+            Filter(search.Text.Trim());
+        }
+
         /// <summary>Opens while the person types in the target, which keeps the focus and passes its keys on.</summary>
         internal void OpenInline(FrameworkElement target, IEnumerable<Choice> items, string filter)
         {
@@ -97,6 +209,9 @@ namespace StudioBridge
         {
             if (popup.IsOpen && popup.StaysOpen != inline) popup.IsOpen = false;
             owner = target;
+            tabs = new ChoiceTab[0];
+            shownTab = null;
+            tabFrame.Visibility = note.Visibility = Visibility.Collapsed;
             popup.StaysOpen = inline;
             popup.PlacementTarget = target;
             popup.Placement = placement;
@@ -130,7 +245,7 @@ namespace StudioBridge
                 }
                 list.Items.Add(Row(choice));
             }
-            if (list.Items.Count == 0 && searchFrame.Visibility == Visibility.Visible)
+            if (list.Items.Count == 0 && searchFrame.Visibility == Visibility.Visible && note.Visibility != Visibility.Visible)
                 list.Items.Add(new ListBoxItem { Content = Ui.Label("Nothing found", 12, "Sb.Muted"), IsEnabled = false, Template = HeaderTemplate() });
             Select(list.Items.OfType<ListBoxItem>().FirstOrDefault(item => (item.Tag as Choice)?.Checked == true && text.Length == 0)
                 ?? list.Items.OfType<ListBoxItem>().FirstOrDefault(item => item.Tag != null));
@@ -212,7 +327,16 @@ namespace StudioBridge
                     return true;
                 case Key.Enter:
                 case Key.Tab:
+                    // A focused button in the message takes the key itself.
+                    if (key == Key.Enter && Keyboard.FocusedElement is Button) return false;
                     if ((list.SelectedItem as ListBoxItem)?.Tag is Choice choice) Pick(choice);
+                    else if (note.Children.OfType<Button>().FirstOrDefault() is Button action) action.Focus();
+                    return true;
+                case Key.Left:
+                case Key.Right:
+                    if (tabs.Length < 2 || search.Text.Length > 0) return false;
+                    int at = Array.IndexOf(tabs, shownTab) + (key == Key.Right ? 1 : -1);
+                    if (at >= 0 && at < tabs.Length) ShowTab(tabs[at]);
                     return true;
                 case Key.Escape:
                     popup.IsOpen = false;

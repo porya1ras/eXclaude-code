@@ -20,6 +20,9 @@ namespace StudioBridge
         internal string Mode { get; set; }
         internal string Model { get; set; }
         internal string Effort { get; set; }
+
+        /// <summary>For a process that only answers requests, such as signing in. It leaves no transcript.</summary>
+        internal bool Temporary { get; set; }
     }
 
     /// <summary>
@@ -40,6 +43,7 @@ namespace StudioBridge
         private int draining;
         private int nextRequest;
         private volatile bool disposed;
+        private volatile bool ended;
 
         /// <summary>Starts Claude Code. Both callbacks run on the synchronization context of the caller.</summary>
         internal ClaudeSession(SessionOptions options, Action<JObject> received, Action<string> exited)
@@ -53,6 +57,7 @@ namespace StudioBridge
             Add("--model", options.Model);
             Add("--effort", options.Effort);
             Add("--resume", options.Resume);
+            if (options.Temporary) args.Append(" --no-session-persistence");
             process = Process.Start(new ProcessStartInfo(FindExecutable(), args.ToString())
             {
                 WorkingDirectory = options.Directory,
@@ -84,13 +89,52 @@ namespace StudioBridge
             throw new FileNotFoundException("claude.exe is missing. Reinstall eXclaude code or install Claude Code.", bundled);
         }
 
-        internal static void SignIn()
+        /// <summary>Who is signed in on this computer, and how: loggedIn, authMethod, email, orgName and subscriptionType.</summary>
+        internal static async Task<JObject> AuthStatusAsync(string directory)
         {
-            using var login = Process.Start(new ProcessStartInfo(FindExecutable(), "auth login")
+            var (_, output, error) = await RunAsync("auth status --json", directory).ConfigureAwait(false);
+            return Parse(output) ?? throw new InvalidOperationException(error.Length > 0 ? error : "Claude Code did not say who is signed in.");
+        }
+
+        internal static async Task SignOutAsync()
+        {
+            var (code, output, error) = await RunAsync("auth logout", Home).ConfigureAwait(false);
+            if (code != 0) throw new InvalidOperationException(error.Length > 0 ? error : output.Length > 0 ? output : "Could not sign out.");
+        }
+
+        internal static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        private static Task<(int Code, string Output, string Error)> RunAsync(string arguments, string directory) => Task.Run(async () =>
+        {
+            using var command = Process.Start(new ProcessStartInfo(FindExecutable(), arguments)
             {
-                UseShellExecute = true,
-                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-            });
+                WorkingDirectory = directory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            }) ?? throw new InvalidOperationException("Could not launch Claude Code.");
+            var output = command.StandardOutput.ReadToEndAsync();
+            var error = command.StandardError.ReadToEndAsync();
+            try { await WithinAsync(Task.WhenAll(output, error), 30).ConfigureAwait(false); }
+            catch (TimeoutException)
+            {
+                try { command.Kill(); }
+                catch (InvalidOperationException) { }
+                throw;
+            }
+            command.WaitForExit();
+            return (command.ExitCode, (await output.ConfigureAwait(false)).Trim(), (await error.ConfigureAwait(false)).Trim());
+        });
+
+        /// <summary>Waits for an answer, but not forever.</summary>
+        internal static async Task<T> WithinAsync<T>(Task<T> answer, int seconds)
+        {
+            if (await Task.WhenAny(answer, Task.Delay(TimeSpan.FromSeconds(seconds))).ConfigureAwait(false) != answer)
+                throw new TimeoutException("Claude Code did not answer in time.");
+            return await answer.ConfigureAwait(false);
         }
 
         internal void SendUser(JArray content) => Write(new JObject
@@ -108,6 +152,7 @@ namespace StudioBridge
             var pending = new TaskCompletionSource<JObject>(TaskCreationOptions.RunContinuationsAsynchronously);
             requests[id] = pending;
             if (disposed) pending.TrySetCanceled();
+            else if (ended) pending.TrySetException(new InvalidOperationException("Claude Code has stopped."));
             else Write(new JObject { ["type"] = "control_request", ["request_id"] = id, ["request"] = request });
             return await pending.Task;
         }
@@ -170,6 +215,7 @@ namespace StudioBridge
             {
                 failure = error.Message;
             }
+            ended = true;
             foreach (var pending in requests.Values)
                 pending.TrySetException(new InvalidOperationException(failure ?? "Claude Code has stopped."));
             context.Post(_ =>

@@ -75,6 +75,12 @@ namespace StudioBridge
         private readonly Button voiceButton = Ui.IconButton("mic", "Voice typing (Windows)");
         private readonly Button modeButton = new Button();
         private readonly Button send = Ui.IconButton("send", "Send (Enter)");
+        // Lies over the conversation and the composer: the sign-in, or the account dialog.
+        private readonly ContentControl cover = new ContentControl
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
+            Focusable = false, Visibility = Visibility.Collapsed
+        };
         private readonly ChoicePopup popup;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
 
@@ -127,8 +133,13 @@ namespace StudioBridge
             popup = new ChoicePopup(root);
             pinned = new PinnedMessage(view => scroll.ScrollToVerticalOffset(scroll.VerticalOffset + Top(view)));
             Dock(root, BuildHeader(), System.Windows.Controls.Dock.Top);
-            Dock(root, BuildBottom(), System.Windows.Controls.Dock.Bottom);
-            root.Children.Add(BuildMessages());
+            var chat = new DockPanel();
+            Dock(chat, BuildBottom(), System.Windows.Controls.Dock.Bottom);
+            chat.Children.Add(BuildMessages());
+            var body = new Grid();
+            body.Children.Add(chat);
+            body.Children.Add(cover);
+            root.Children.Add(body);
             Markdown.OpenFile = (path, line) => Guard(() => OpenFile(path, line));
 
             timer.Tick += (s, e) => Guard(Poll);
@@ -152,7 +163,7 @@ namespace StudioBridge
             name.VerticalAlignment = VerticalAlignment.Center;
             var line = new Border { Width = 1, Height = 16, Margin = new Thickness(5, 0, 5, 0) };
             line.SetResourceReference(Border.BackgroundProperty, "Sb.Border");
-            historyButton.Click += (s, e) => Start(ShowHistoryAsync);
+            historyButton.Click += (s, e) => Guard(ShowHistory);
             var tools = new StackPanel { Orientation = Orientation.Horizontal };
             tools.Children.Add(historyButton);
             tools.Children.Add(Ui.IconButton("plus", "New conversation", () => Guard(NewConversation)));
@@ -505,6 +516,7 @@ namespace StudioBridge
 
         private void ResetChat()
         {
+            if ((cover.Content as SignInView)?.InProgress != true) ShowCover(null);
             session?.Dispose();
             session = null;
             chatId = null;
@@ -598,6 +610,10 @@ namespace StudioBridge
                     Title = "/" + (string)item["name"], Detail = (string)item["description"], Hint = NullIfLong((string)item["argumentHint"]), Section = "Slash commands"
                 }).ToList();
             await ReadAppliedAsync();
+            // No sign-in of its own can still mean an API key or a cloud provider, which the status tells apart.
+            if (session != started || (string)info.SelectToken("account.tokenSource") != "none") return;
+            var status = await ClaudeSession.AuthStatusAsync(workspace);
+            if (session == started && (bool?)status["loggedIn"] == false && !busy && !(cover.Content is SignInView)) ShowSignIn(false);
         }
 
         /// <summary>Asks which model and effort are really in use, since settings files can choose them too.</summary>
@@ -627,32 +643,152 @@ namespace StudioBridge
             Add(signedOut ? new NoticeView(failure, true, "Sign in to Claude Code", SignIn) : new NoticeView(failure, true));
         }
 
-        private void SignIn() => Guard(() =>
+        // ---- Account ----
+
+        private void ShowCover(UIElement view)
         {
-            ClaudeSession.SignIn();
-            // A running process keeps its old credentials. The next message starts a new one.
+            if (cover.Content == view) return;
+            (cover.Content as IDisposable)?.Dispose();
+            cover.Content = view;
+            cover.Visibility = view == null ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void CloseCover()
+        {
+            ShowCover(null);
+            prompt.Focus();
+        }
+
+        /// <summary>Changing the account or the conversation stops Claude Code, which would lose the work of a running turn.</summary>
+        private bool IsIdle()
+        {
+            if (busy) Status("Wait until Claude is done, or stop it first.");
+            return !busy;
+        }
+
+        private void SignIn()
+        {
+            if (IsIdle() && !(cover.Content is SignInView)) ShowSignIn(true);
+        }
+
+        private void ShowSignIn(bool canCancel)
+        {
+            popup.Close();
+            ShowCover(new SignInView(() => Guard(() =>
+            {
+                RestartSession();
+                Status("Signed in.");
+            }), canCancel ? CloseCover : (Action)null));
+        }
+
+        private async Task SignOutAsync()
+        {
+            if (!IsIdle()) return;
+            Status("Signing out…");
+            await ClaudeSession.SignOutAsync();
+            if (disposed) return;
+            Status("Signed out.");
+            RestartSession();
+        }
+
+        /// <summary>A running process keeps its old credentials. The new one continues the same conversation.</summary>
+        private void RestartSession()
+        {
             session?.Dispose();
             session = null;
             SetBusy(false);
-            Status("Finish signing in in the window that opened, then send your message again.");
-        });
+            CloseCover();
+            if (workspace != null && trusted) EnsureSession();
+        }
 
-        private async Task ShowHistoryAsync()
+        private void ShowUsage()
         {
             if (workspace == null || !trusted) return;
             string folder = workspace;
+            popup.Close();
+            ShowCover(new UsageView(
+                () => ClaudeSession.AuthStatusAsync(folder),
+                () => ClaudeSession.WithinAsync(EnsureSession().RequestAsync("get_usage"), 45),
+                CloseCover,
+                request => Guard(() => Insert(request))));
+        }
+
+        // ---- Past conversations ----
+
+        private void ShowHistory()
+        {
+            if (workspace == null || !trusted) return;
+            popup.OpenTabs(historyButton, PlacementMode.Left, 340,
+                new ChoiceTab { Title = "Local", Icon = "computer", Load = LocalSessionsAsync },
+                new ChoiceTab { Title = "Cloud", Icon = "cloud", Load = CloudSessionsAsync });
+        }
+
+        private async System.Threading.Tasks.Task<ChoicePage> LocalSessionsAsync()
+        {
+            string folder = workspace;
             var saved = await Task.Run(() => Transcript.List(folder));
-            if (folder != workspace || disposed) return;
-            if (saved.Count == 0)
+            if (saved.Count == 0) return new ChoicePage { Message = "No past conversations in this folder." };
+            return new ChoicePage
             {
-                Status("No past conversations in this folder.");
+                Choices = saved.Select(item => new Choice
+                {
+                    Title = item.Title, Hint = Ago(item.Modified), Checked = item.Id == chatId, Section = Day(item.Modified),
+                    Run = () => Start(() => ResumeAsync(item))
+                }).ToList()
+            };
+        }
+
+        private async System.Threading.Tasks.Task<ChoicePage> CloudSessionsAsync()
+        {
+            string folder = workspace;
+            List<CloudSession> found;
+            try { found = await CloudSessions.ListAsync(EnsureSession(), folder); }
+            catch (CloudSessionsException error)
+            {
+                return new ChoicePage
+                {
+                    Message = error.Message, Action = error.NeedsSignIn ? "Sign in" : error.CanRetry ? "Reconnect" : "Open claude.ai/code",
+                    Run = error.NeedsSignIn ? SignIn : error.CanRetry ? (Action)null : () => Ui.Browse(CloudSessions.Home)
+                };
+            }
+            if (found.Count == 0)
+                return new ChoicePage { Message = "No cloud sessions yet", Action = "Start one at claude.ai/code", Run = () => Ui.Browse(CloudSessions.Home) };
+            return new ChoicePage
+            {
+                Choices = found.OrderBy(item => item.Archived).Select(item => new Choice
+                {
+                    Title = item.Title, Icon = "cloud", Hint = item.Modified == default ? null : Ago(item.Modified),
+                    Detail = string.Join(" · ", new[]
+                    {
+                        item.Status == "running" ? "Running" : item.Status == "requires_action" ? "Needs input" : null, item.Repository, item.Branch
+                    }.Where(part => !string.IsNullOrEmpty(part))),
+                    Section = item.Archived ? "Archived sessions" : Day(item.Modified),
+                    Run = () => Start(() => OpenCloudAsync(item))
+                }).ToList()
+            };
+        }
+
+        /// <summary>Copies a cloud session to this computer and continues it here.</summary>
+        private async Task OpenCloudAsync(CloudSession cloud)
+        {
+            if (!IsIdle()) return;
+            string folder = workspace;
+            var reader = EnsureSession();
+            Status($"Opening “{cloud.Title}” from the cloud…");
+            SavedSession copy;
+            try { copy = await CloudSessions.CopyAsync(reader, folder, cloud); }
+            catch (CloudSessionsException error)
+            {
+                if (folder == workspace && session == reader) Status(error.Message, true);
                 return;
             }
-            popup.OpenMenu(historyButton, PlacementMode.Left, saved.Select(item => new Choice
-            {
-                Title = item.Title, Hint = Ago(item.Modified), Checked = item.Id == chatId, Section = Day(item.Modified),
-                Run = () => Start(() => ResumeAsync(item))
-            }), true, 340);
+            // The person went on with something else in the meantime. The copy is in the local list.
+            if (folder != workspace || session != reader || busy || disposed) return;
+            await ResumeAsync(copy);
+            if (chatId != copy.Id) return;
+            Add(new NoticeView("This is a copy of a cloud session. What you do here stays on this computer." +
+                (string.IsNullOrEmpty(cloud.Branch) ? "" : $" Its changes are on the branch {cloud.Branch}."), false, "Open on claude.ai", () => Ui.Browse(cloud.WebAddress)));
+            UpdateControls();
         }
 
         private static string Day(DateTime time) => time.Date == DateTime.Today ? "Today"
@@ -702,6 +838,7 @@ namespace StudioBridge
             disposed = true;
             VSColorTheme.ThemeChanged -= OnThemeChanged;
             timer.Stop();
+            ShowCover(null);
             ClearCards();
             session?.Dispose();
             session = null;
@@ -820,8 +957,11 @@ namespace StudioBridge
         {
             if (commands.All(item => item.Title != "/model"))
                 yield return new Choice { Title = "/model", Detail = "Switch the model", Run = ShowModels };
-            yield return new Choice { Title = "/resume", Detail = "Open a past conversation", Run = () => Start(ShowHistoryAsync) };
-            yield return new Choice { Title = "/login", Detail = "Sign in to Claude Code", Run = SignIn };
+            yield return new Choice { Title = "/resume", Detail = "Open a past conversation", Run = () => Guard(ShowHistory) };
+            if (commands.All(item => item.Title != "/usage"))
+                yield return new Choice { Title = "/usage", Detail = "View account info and usage", Run = ShowUsage };
+            yield return new Choice { Title = "/login", Detail = "Sign in to Claude with another account", Run = SignIn };
+            yield return new Choice { Title = "/logout", Detail = "Sign out of Claude on this computer", Run = () => Start(SignOutAsync) };
         }
 
         /// <summary>Commands that concern the panel itself. The CLI would only change its own side.</summary>
@@ -832,8 +972,10 @@ namespace StudioBridge
                 case "/clear": case "/new": NewConversation(); return true;
                 case "/model": ShowModels(); return true;
                 case "/effort": ShowEffort(); return true;
-                case "/resume": Start(ShowHistoryAsync); return true;
+                case "/resume": Guard(ShowHistory); return true;
+                case "/usage": ShowUsage(); return true;
                 case "/login": SignIn(); return true;
+                case "/logout": Start(SignOutAsync); return true;
                 default: return false;
             }
         }
@@ -853,11 +995,13 @@ namespace StudioBridge
             var items = new List<Choice>
             {
                 new Choice { Title = "New conversation", Icon = "plus", Section = "Context", Run = () => Guard(NewConversation) },
-                new Choice { Title = "Past conversations…", Icon = "history", Section = "Context", Run = () => Start(ShowHistoryAsync) },
+                new Choice { Title = "Past conversations…", Icon = "history", Section = "Context", Run = () => Guard(ShowHistory) },
                 new Choice { Title = "Mention a file…", Icon = "search", Section = "Context", Run = () => Insert("@") },
                 new Choice { Title = "Switch model…", Icon = "model", Hint = ModelLabel(), Section = "Model", Run = ShowModels },
                 new Choice { Title = "Effort…", Icon = "effort", Hint = applied.Effort ?? effort ?? "default", Section = "Model", Run = ShowEffort },
-                new Choice { Title = "Sign in…", Icon = "person", Section = "Account", Run = SignIn }
+                new Choice { Title = "Account & usage…", Icon = "usage", Section = "Account", Run = ShowUsage },
+                new Choice { Title = "Switch account…", Icon = "person", Section = "Account", Run = SignIn },
+                new Choice { Title = "Sign out", Icon = "leave", Section = "Account", Run = () => Start(SignOutAsync) }
             };
             items.AddRange(commands.Select(item => new Choice
             {

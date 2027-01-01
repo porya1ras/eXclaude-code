@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -47,6 +48,15 @@ namespace StudioBridge
             box.SetResourceReference(Border.BackgroundProperty, background);
             box.SetResourceReference(Border.BorderBrushProperty, "Sb.Border");
             return box;
+        }
+
+        /// <summary>Opens a web address in the browser. Returns false if that is not possible.</summary>
+        internal static bool Browse(string address)
+        {
+            if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+            try { using (Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })) { } }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+            return true;
         }
 
         /// <summary>Copies the text. The callback gets true now, if that worked, and false when it is time to reset the button.</summary>

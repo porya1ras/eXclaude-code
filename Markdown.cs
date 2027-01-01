@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -295,8 +294,7 @@ namespace StudioBridge
                     OpenFile(Uri.UnescapeDataString(target.Groups[1].Value), line);
                     return;
                 }
-                try { using (Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })) { } }
-                catch (System.ComponentModel.Win32Exception) { }
+                Ui.Browse(uri.AbsoluteUri);
             };
             return link;
         }
