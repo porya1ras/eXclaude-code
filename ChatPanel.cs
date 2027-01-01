@@ -70,7 +70,6 @@ namespace StudioBridge
         private readonly Button ringButton = new Button();
         private readonly ContextRing ring = new ContextRing();
         private readonly Button modelButton = new Button();
-        private readonly Button effortButton = new Button();
         private readonly Button clock = Ui.IconButton("clock", "");
         private readonly Button voiceButton = Ui.IconButton("mic", "Voice typing (Windows)");
         private readonly Button modeButton = new Button();
@@ -95,7 +94,8 @@ namespace StudioBridge
         private (AssistantTextView View, string Id, string Text, DateTime Time) lastReply;
         private ReplyFooter newestFooter;
         private string suggestion;
-        private (string Model, string Effort) applied;
+        private (string Model, string Effort, bool Ultracode, bool UltracodeAvailable) applied;
+        private int effortChanges;
         private TimeSpan cacheLife;
         private DateTime cacheUntil;
         private AssistantTextView liveView;
@@ -297,7 +297,7 @@ namespace StudioBridge
                 Guard(() => { foreach (var file in dropped) AttachFile(file); });
             };
 
-            foreach (var button in new[] { editorChip, modelButton, effortButton, modeButton, ringButton }) button.SetResourceReference(StyleProperty, "Sb.Chip");
+            foreach (var button in new[] { editorChip, modelButton, modeButton, ringButton }) button.SetResourceReference(StyleProperty, "Sb.Chip");
             editorChip.SetResourceReference(BackgroundProperty, "Sb.Code");
             editorChip.Height = 22;
             editorChip.Margin = new Thickness(0, 0, 5, 3);
@@ -312,12 +312,9 @@ namespace StudioBridge
             ringButton.Padding = new Thickness(0);
             ringButton.Click += (s, e) => Guard(ShowContextMenu);
             ShowContext(null);
-            modelButton.ToolTip = "Model";
-            modelButton.Padding = new Thickness(6, 1, 2, 2);
+            modelButton.ToolTip = "Switch model or effort";
+            modelButton.Padding = new Thickness(6, 1, 6, 2);
             modelButton.Click += (s, e) => ShowModels();
-            effortButton.ToolTip = "Effort";
-            effortButton.Padding = new Thickness(2, 1, 4, 2);
-            effortButton.Click += (s, e) => ShowEffort();
             clock.Visibility = Visibility.Collapsed;
             clock.Focusable = false;
             clock.Cursor = Cursors.Arrow;
@@ -337,7 +334,7 @@ namespace StudioBridge
             var right = new StackPanel { Orientation = Orientation.Horizontal };
             foreach (var button in new[] { clock, voiceButton, modeButton, send }) right.Children.Add(button);
             var left = new StackPanel { Orientation = Orientation.Horizontal };
-            foreach (var button in new[] { attachButton, commandButton, ringButton, modelButton, effortButton }) left.Children.Add(button);
+            foreach (var button in new[] { attachButton, commandButton, ringButton, modelButton }) left.Children.Add(button);
             var bar = new DockPanel { Margin = new Thickness(6, 2, 5, 5), LastChildFill = false };
             Dock(bar, right, System.Windows.Controls.Dock.Right);
             Dock(bar, left, System.Windows.Controls.Dock.Left);
@@ -419,11 +416,9 @@ namespace StudioBridge
             modeButton.ToolTip = (current.Name ?? mode) + " (Shift+Tab to change)";
             AutomationProperties.SetName(modeButton, "Mode: " + (current.Name ?? mode));
             modeButton.SetResourceReference(ForegroundProperty, mode == "plan" ? "Sb.Plan" : "Sb.Muted");
-            modelButton.Content = ModelLabel();
+            modelButton.Content = ModelText(room >= 340);
             modelButton.Visibility = models.Count == 0 || room < 260 ? Visibility.Collapsed : Visibility.Visible;
-            string level = applied.Effort ?? effort;
-            effortButton.Content = string.IsNullOrEmpty(level) ? "" : char.ToUpperInvariant(level[0]) + level.Substring(1);
-            effortButton.Visibility = string.IsNullOrEmpty(level) || room < 340 ? Visibility.Collapsed : Visibility.Visible;
+            popup.Refresh();
 
             editorChip.Visibility = editor == null ? Visibility.Collapsed : Visibility.Visible;
             context.Visibility = editor == null && attached.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -621,12 +616,15 @@ namespace StudioBridge
         {
             var current = session;
             if (current == null) return;
+            int change = effortChanges;
             JObject settings;
             // Only for the labels: an older CLI cannot tell.
             try { settings = await current.RequestAsync("get_settings"); }
             catch (InvalidOperationException) { settings = null; }
-            if (current != session) return;
-            applied = ((string)settings?.SelectToken("applied.model"), (string)settings?.SelectToken("applied.effort"));
+            // A pick made in the meantime is newer than this answer, and asks again itself.
+            if (current != session || change != effortChanges) return;
+            var now = settings?["applied"];
+            applied = ((string)now?["model"], (string)now?["effort"], (bool?)now?["ultracodeRequested"] == true, (bool?)now?["ultracodeAvailable"] == true);
             UpdateControls();
         }
 
@@ -957,6 +955,8 @@ namespace StudioBridge
         {
             if (commands.All(item => item.Title != "/model"))
                 yield return new Choice { Title = "/model", Detail = "Switch the model", Run = ShowModels };
+            if (commands.All(item => item.Title != "/effort"))
+                yield return new Choice { Title = "/effort", Detail = "Set how hard the model tries", Run = ShowModels };
             yield return new Choice { Title = "/resume", Detail = "Open a past conversation", Run = () => Guard(ShowHistory) };
             if (commands.All(item => item.Title != "/usage"))
                 yield return new Choice { Title = "/usage", Detail = "View account info and usage", Run = ShowUsage };
@@ -970,8 +970,7 @@ namespace StudioBridge
             switch (text)
             {
                 case "/clear": case "/new": NewConversation(); return true;
-                case "/model": ShowModels(); return true;
-                case "/effort": ShowEffort(); return true;
+                case "/model": case "/effort": ShowModels(); return true;
                 case "/resume": Guard(ShowHistory); return true;
                 case "/usage": ShowUsage(); return true;
                 case "/login": SignIn(); return true;
@@ -997,12 +996,15 @@ namespace StudioBridge
                 new Choice { Title = "New conversation", Icon = "plus", Section = "Context", Run = () => Guard(NewConversation) },
                 new Choice { Title = "Past conversations…", Icon = "history", Section = "Context", Run = () => Guard(ShowHistory) },
                 new Choice { Title = "Mention a file…", Icon = "search", Section = "Context", Run = () => Insert("@") },
-                new Choice { Title = "Switch model…", Icon = "model", Hint = ModelLabel(), Section = "Model", Run = ShowModels },
-                new Choice { Title = "Effort…", Icon = "effort", Hint = applied.Effort ?? effort ?? "default", Section = "Model", Run = ShowEffort },
+                new Choice { Title = "Switch model…", Icon = "model", Hint = ModelLabel(), Section = "Model", Run = ShowModels }
+            };
+            items.AddRange(EffortChoices(false));
+            items.AddRange(new[]
+            {
                 new Choice { Title = "Account & usage…", Icon = "usage", Section = "Account", Run = ShowUsage },
                 new Choice { Title = "Switch account…", Icon = "person", Section = "Account", Run = SignIn },
                 new Choice { Title = "Sign out", Icon = "leave", Section = "Account", Run = () => Start(SignOutAsync) }
-            };
+            });
             items.AddRange(commands.Select(item => new Choice
             {
                 Title = item.Title, Detail = item.Detail, Hint = item.Hint, Section = item.Section,
@@ -1032,7 +1034,7 @@ namespace StudioBridge
                 Title = (string)item["displayName"], Detail = (string)item["description"], Checked = item == current,
                 Section = (bool?)item["overflow"] == true ? "More models" : "Model",
                 Run = () => Start(() => SetModelAsync((string)item["value"]))
-            }), false, 320);
+            }).Concat(EffortChoices(true)), false, 320);
         }
 
         private async Task SetModelAsync(string value)
@@ -1045,23 +1047,105 @@ namespace StudioBridge
             prompt.Focus();
         }
 
-        private void ShowEffort()
+        /// <summary>The levels that the model in use offers, from the lowest. None if it has no effort setting.</summary>
+        private List<string> EffortLevels()
         {
-            var levels = CurrentModel()?["supportedEffortLevels"] as JArray;
-            if (levels == null) Status(ModelName() + " has no effort setting.");
-            else popup.OpenMenu(modelButton, PlacementMode.Top, levels.Select(level => new Choice
+            var current = CurrentModel();
+            if (current?["supportedEffortLevels"] is JArray levels) return levels.Select(level => (string)level).ToList();
+            return (bool?)current?["supportsEffort"] == true ? new List<string> { "low", "medium", "high" } : new List<string>();
+        }
+
+        private string CurrentEffort() => EffortLevels().Count == 0 ? null : applied.Effort ?? effort;
+
+        private static string EffortName(string level)
+        {
+            if (string.IsNullOrEmpty(level)) return "Auto";
+            return level == "xhigh" ? "Extra high" : char.ToUpperInvariant(level[0]) + level.Substring(1);
+        }
+
+        /// <summary>The model in use, with its effort and Ultracode behind it if there is room.</summary>
+        private TextBlock ModelText(bool full)
+        {
+            var text = new TextBlock();
+            Append(ModelLabel(), "Sb.Text");
+            if (full && CurrentEffort() is string level) Append(" " + EffortName(level), "Sb.Muted");
+            if (full && applied.Ultracode && applied.UltracodeAvailable) Append(" · Ultracode", "Sb.Ultracode");
+            AutomationProperties.SetName(modelButton, "Model: " + string.Concat(text.Inlines.OfType<Run>().Select(run => run.Text)));
+            return text;
+
+            void Append(string part, string color)
             {
-                Title = (string)level, Checked = (string)level == (applied.Effort ?? effort), Run = () => Start(async () =>
+                var run = new Run(part);
+                run.SetResourceReference(TextElement.ForegroundProperty, color);
+                text.Inlines.Add(run);
+            }
+        }
+
+        /// <summary>The effort slider and the Ultracode switch, for the models menu or, with icons, for the commands.</summary>
+        private IEnumerable<Choice> EffortChoices(bool pinned)
+        {
+            var levels = EffortLevels();
+            if (levels.Count == 0) yield break;
+            yield return new Choice
+            {
+                Title = "Effort", Suffix = () => "(" + EffortName(CurrentEffort()) + ")", Tip = "Set how hard the model tries",
+                Icon = pinned ? null : "effort", Section = "Model", Pinned = pinned, KeepsOpen = true,
+                Control = () => new LevelSlider(levels, CurrentEffort, level => Start(() => SetEffortAsync(level))),
+                // A click beside the slider goes one level up, and from the top back to the lowest.
+                Run = () => Start(() => SetEffortAsync(levels[(levels.IndexOf(CurrentEffort()) + 1) % levels.Count]))
+            };
+            if (session == null || !applied.UltracodeAvailable) yield break;
+            yield return new Choice
+            {
+                Title = "Ultracode", Tip = "Run dynamic workflows on every task (this session only)",
+                Icon = pinned ? null : "ultracode", Section = "Model", Pinned = pinned, KeepsOpen = true,
+                Control = () => new SwitchView(() => applied.Ultracode), Run = () => Start(() => SetUltracodeAsync(!applied.Ultracode))
+            };
+        }
+
+        private async Task SetEffortAsync(string level)
+        {
+            if (level == CurrentEffort()) return;
+            var settings = new JObject { ["effortLevel"] = level };
+            if (applied.Ultracode) settings["ultracode"] = true;
+            string previous = effort;
+            effort = level;
+            var next = applied;
+            next.Effort = level;
+            var current = session;
+            if (!await ApplyAsync(next, settings, () => effort = previous) || current == null) return;
+            // Saved for this model, so that later conversations start with it. The CLI leaves "max" out by itself.
+            try { await current.RequestAsync("update_settings", ("source", "userSettings"), ("settings", new JObject { ["effortLevel"] = level })); }
+            catch (InvalidOperationException error) { Status("The effort level applies to this conversation only. It could not be saved: " + error.Message, true); }
+            await ReadAppliedAsync();
+        }
+
+        private async Task SetUltracodeAsync(bool on)
+        {
+            var next = applied;
+            next.Ultracode = on;
+            if (await ApplyAsync(next, new JObject { ["ultracode"] = on ? true : (bool?)null }, null)) await ReadAppliedAsync();
+        }
+
+        /// <summary>Shows new values at once, and then applies them to the session. Returns false if a later pick has replaced them.</summary>
+        private async System.Threading.Tasks.Task<bool> ApplyAsync((string, string, bool, bool) next, JObject settings, Action undo)
+        {
+            var previous = applied;
+            int change = ++effortChanges;
+            applied = next;
+            UpdateControls();
+            try { if (session != null) await session.RequestAsync("apply_flag_settings", ("settings", settings)); }
+            catch
+            {
+                if (change == effortChanges)
                 {
-                    if (session != null)
-                        await session.RequestAsync("apply_flag_settings", ("settings", new JObject { ["effortLevel"] = (string)level }));
-                    effort = (string)level;
-                    applied.Effort = null;
+                    applied = previous;
+                    undo?.Invoke();
                     UpdateControls();
-                    await ReadAppliedAsync();
-                    prompt.Focus();
-                })
-            }), false, 200);
+                }
+                throw;
+            }
+            return change == effortChanges;
         }
 
         private IEnumerable<(string Id, string Name, string Short, string Icon, string Detail)> AvailableModes() =>

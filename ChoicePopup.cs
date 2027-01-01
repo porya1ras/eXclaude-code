@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 
 namespace StudioBridge
@@ -19,6 +20,19 @@ namespace StudioBridge
         internal string Section { get; set; }
         internal string Icon { get; set; }
         internal bool Checked { get; set; }
+        internal string Tip { get; set; }
+
+        /// <summary>A muted addition to the title, which can change while the menu is open.</summary>
+        internal Func<string> Suffix { get; set; }
+
+        /// <summary>Creates the control at the end of the row.</summary>
+        internal Func<RowControl> Control { get; set; }
+
+        /// <summary>Stays in view below the list, however long that is.</summary>
+        internal bool Pinned { get; set; }
+
+        /// <summary>Leaves the menu open when it is picked.</summary>
+        internal bool KeepsOpen { get; set; }
         internal Action Run { get; set; }
 
         /// <summary>How well the choice fits the filter: lower is better, negative is not at all.</summary>
@@ -58,6 +72,9 @@ namespace StudioBridge
         private readonly TextBox search = new TextBox { Padding = new Thickness(8, 5, 8, 6) };
         private readonly Border searchFrame;
         private readonly ListBox list = new ListBox { MaxHeight = 320, Focusable = false };
+        private readonly ListBox pinned = new ListBox { Focusable = false };
+        private readonly Border pinnedFrame;
+        private readonly List<Action> updates = new List<Action>();
         private readonly Border frame;
         private readonly UniformGrid tabRow = new UniformGrid { Rows = 1 };
         private readonly Border tabFrame;
@@ -72,7 +89,14 @@ namespace StudioBridge
         {
             AutomationProperties.SetName(search, "Filter");
             AutomationProperties.SetName(list, "Choices");
+            AutomationProperties.SetName(pinned, "Settings");
             ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+            ScrollViewer.SetHorizontalScrollBarVisibility(pinned, ScrollBarVisibility.Disabled);
+            pinnedFrame = new Border
+            {
+                Child = pinned, BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(0, 4, 0, 0)
+            };
+            pinnedFrame.SetResourceReference(Border.BorderBrushProperty, "Sb.Border");
             searchFrame = Ui.Box(search, "Sb.Input");
             searchFrame.Margin = new Thickness(0, 0, 0, 4);
             tabFrame = Ui.Box(tabRow);
@@ -82,6 +106,7 @@ namespace StudioBridge
             stack.Children.Add(tabFrame);
             stack.Children.Add(searchFrame);
             stack.Children.Add(list);
+            stack.Children.Add(pinnedFrame);
             stack.Children.Add(note);
             frame = Ui.Box(stack, "Sb.Menu");
             frame.Padding = new Thickness(4);
@@ -105,6 +130,16 @@ namespace StudioBridge
         }
 
         internal bool IsOpen => popup.IsOpen;
+
+        private ListBoxItem Selected => (list.SelectedItem ?? pinned.SelectedItem) as ListBoxItem;
+
+        private IEnumerable<ListBoxItem> Rows => list.Items.OfType<ListBoxItem>().Concat(pinned.Items.OfType<ListBoxItem>()).Where(item => item.Tag != null);
+
+        /// <summary>Shows the present values in the rows that have one.</summary>
+        internal void Refresh()
+        {
+            foreach (var update in updates) update();
+        }
 
         /// <summary>Opens as a menu with its own keyboard focus. A second click on the same button closes it.</summary>
         internal void OpenMenu(UIElement target, PlacementMode placement, IEnumerable<Choice> items, bool searchable, double width = 300)
@@ -231,12 +266,19 @@ namespace StudioBridge
         private void Filter(string text)
         {
             list.Items.Clear();
+            pinned.Items.Clear();
+            updates.Clear();
             string section = null;
             var fitting = choices.Select(choice => (Choice: choice, Rank: choice.Rank(text))).Where(item => item.Rank >= 0);
             // Sections only make sense in the original order.
             if (text.Length > 0) fitting = fitting.OrderBy(item => item.Rank).ThenBy(item => item.Choice.Title.Length);
             foreach (var choice in fitting.Take(Limit).Select(item => item.Choice))
             {
+                if (choice.Pinned)
+                {
+                    pinned.Items.Add(Row(choice));
+                    continue;
+                }
                 if (text.Length == 0 && choice.Section != null && choice.Section != section)
                 {
                     section = choice.Section;
@@ -245,10 +287,10 @@ namespace StudioBridge
                 }
                 list.Items.Add(Row(choice));
             }
-            if (list.Items.Count == 0 && searchFrame.Visibility == Visibility.Visible && note.Visibility != Visibility.Visible)
+            pinnedFrame.Visibility = pinned.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (!Rows.Any() && searchFrame.Visibility == Visibility.Visible && note.Visibility != Visibility.Visible)
                 list.Items.Add(new ListBoxItem { Content = Ui.Label("Nothing found", 12, "Sb.Muted"), IsEnabled = false, Template = HeaderTemplate() });
-            Select(list.Items.OfType<ListBoxItem>().FirstOrDefault(item => (item.Tag as Choice)?.Checked == true && text.Length == 0)
-                ?? list.Items.OfType<ListBoxItem>().FirstOrDefault(item => item.Tag != null));
+            Select(Rows.FirstOrDefault(item => ((Choice)item.Tag).Checked && text.Length == 0) ?? Rows.FirstOrDefault());
         }
 
         private static ControlTemplate HeaderTemplate()
@@ -269,7 +311,14 @@ namespace StudioBridge
                 DockPanel.SetDock(icon, Dock.Left);
                 row.Children.Add(icon);
             }
-            if (choice.Checked || choice.Hint != null)
+            var control = choice.Control?.Invoke();
+            if (control != null)
+            {
+                control.Margin = new Thickness(12, 0, 0, 0);
+                DockPanel.SetDock(control, Dock.Right);
+                row.Children.Add(control);
+            }
+            else if (choice.Checked || choice.Hint != null)
             {
                 FrameworkElement side = choice.Checked ? Icons.Create("check", 14) : Ui.Label(choice.Hint, 11, "Sb.Muted");
                 side.Margin = new Thickness(10, 1, 0, 0);
@@ -290,11 +339,33 @@ namespace StudioBridge
                 texts.Children.Add(detail);
             }
             row.Children.Add(texts);
-            var item = new ListBoxItem { Content = row, Tag = choice, ToolTip = string.IsNullOrEmpty(choice.Detail) ? null : choice.Detail };
+            string tip = choice.Tip ?? choice.Detail;
+            var item = new ListBoxItem { Content = row, Tag = choice, ToolTip = string.IsNullOrEmpty(tip) ? null : tip };
             item.SetResourceReference(FrameworkElement.StyleProperty, "Sb.Row");
             AutomationProperties.SetName(item, choice.Title);
+            if (control != null)
+            {
+                // The row is as high as its control, so the rest sits in the middle of it.
+                foreach (FrameworkElement part in row.Children) part.VerticalAlignment = VerticalAlignment.Center;
+                updates.Add(control.Refresh);
+            }
+            if (choice.Suffix != null)
+            {
+                var suffix = new Run();
+                suffix.SetResourceReference(TextElement.ForegroundProperty, "Sb.Muted");
+                title.Inlines.Add(suffix);
+                Action update = () =>
+                {
+                    suffix.Text = " " + choice.Suffix();
+                    AutomationProperties.SetName(item, choice.Title + suffix.Text);
+                };
+                update();
+                updates.Add(update);
+            }
             item.PreviewMouseLeftButtonUp += (s, e) =>
             {
+                // The end of a drag on the control itself, which has done its work already.
+                if (control?.IsMouseCaptured == true) return;
                 e.Handled = true;
                 Pick(choice);
             };
@@ -303,13 +374,15 @@ namespace StudioBridge
 
         private void Select(ListBoxItem item)
         {
-            list.SelectedItem = item;
-            if (item != null) list.ScrollIntoView(item);
+            bool below = item != null && pinned.Items.Contains(item);
+            list.SelectedItem = below ? null : item;
+            pinned.SelectedItem = below ? item : null;
+            if (item != null && !below) list.ScrollIntoView(item);
         }
 
         private void Pick(Choice choice)
         {
-            popup.IsOpen = false;
+            if (!choice.KeepsOpen) popup.IsOpen = false;
             choice.Run();
         }
 
@@ -320,20 +393,22 @@ namespace StudioBridge
             {
                 case Key.Down:
                 case Key.Up:
-                    var rows = list.Items.OfType<ListBoxItem>().Where(item => item.Tag != null).ToList();
+                    var rows = Rows.ToList();
                     if (rows.Count == 0) return true;
-                    int index = rows.IndexOf(list.SelectedItem as ListBoxItem) + (key == Key.Down ? 1 : -1);
+                    int index = rows.IndexOf(Selected) + (key == Key.Down ? 1 : -1);
                     Select(rows[(index + rows.Count) % rows.Count]);
                     return true;
                 case Key.Enter:
                 case Key.Tab:
                     // A focused button in the message takes the key itself.
                     if (key == Key.Enter && Keyboard.FocusedElement is Button) return false;
-                    if ((list.SelectedItem as ListBoxItem)?.Tag is Choice choice) Pick(choice);
+                    if (Selected?.Tag is Choice choice) Pick(choice);
                     else if (note.Children.OfType<Button>().FirstOrDefault() is Button action) action.Focus();
                     return true;
                 case Key.Left:
                 case Key.Right:
+                    var control = (Selected?.Content as Panel)?.Children.OfType<RowControl>().FirstOrDefault();
+                    if (search.Text.Length == 0 && control?.Step(key == Key.Right ? 1 : -1) == true) return true;
                     if (tabs.Length < 2 || search.Text.Length > 0) return false;
                     int at = Array.IndexOf(tabs, shownTab) + (key == Key.Right ? 1 : -1);
                     if (at >= 0 && at < tabs.Length) ShowTab(tabs[at]);

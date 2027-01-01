@@ -38,6 +38,9 @@ namespace StudioBridge
             Set("Sb.AccentTint", Mix(input, accent, dark ? 0.2 : 0.14));
             Set("Sb.AccentSoft", Mix(input, accent, 0.7));
             Set("Sb.Plan", dark ? Color.FromRgb(0x6C, 0xA8, 0xE8) : Color.FromRgb(0x1F, 0x6F, 0xBF));
+            Set("Sb.Track", Mix(back, text, 0.24));
+            Set("Sb.Effort", dark ? Color.FromRgb(0x2A, 0x8F, 0xEB) : Color.FromRgb(0x00, 0x5F, 0xB8));
+            Set("Sb.Ultracode", dark ? Color.FromRgb(0xB1, 0x80, 0xD7) : Color.FromRgb(0x65, 0x2D, 0x90));
             var added = dark ? Color.FromRgb(0x5D, 0xB8, 0x72) : Color.FromRgb(0x2E, 0x8B, 0x45);
             var removed = dark ? Color.FromRgb(0xE0, 0x6C, 0x62) : Color.FromRgb(0xC9, 0x3C, 0x32);
             Set("Sb.Good", added);
