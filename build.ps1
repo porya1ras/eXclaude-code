@@ -31,6 +31,12 @@ if (-not (Test-Path -LiteralPath $claude)) {
     throw "claude.exe was not found at '$claude'. Unpack the Claude Code extension for VS Code (Windows x64) so that its 'extension' folder is next to this repository."
 }
 
+# Only the original program may be packed: signed by Anthropic and unchanged since.
+$signature = Get-AuthenticodeSignature -LiteralPath $claude
+if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Anthropic') {
+    throw "'$claude' does not have a valid signature of Anthropic ($($signature.Status)). Get the original file again."
+}
+
 # The VSIX tasks run only in the .NET Framework MSBuild of Visual Studio, not in 'dotnet build'.
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswhere)) {

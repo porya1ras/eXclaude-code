@@ -3,6 +3,9 @@
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
     <LangVersion>latest</LangVersion>
+    <!-- Keep this the same as the version in source.extension.vsixmanifest. -->
+    <Version>0.3.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>StudioBridge</RootNamespace>
     <GeneratePkgDefFile>true</GeneratePkgDefFile>
     <UseCodebase>true</UseCodebase>
@@ -35,6 +38,8 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <IncludeInVSIX>true</IncludeInVSIX>
     </Content>
+    <!-- The extension manifest names these. -->
+    <Content Include="LICENSE.txt;marketplace\icon.png;marketplace\preview.png" IncludeInVSIX="true" />
     <EmbeddedResource Include="$(CompiledMenus)" LogicalName="_EmptyResource.resources" Condition="'$(CompiledMenus)' != ''" />
     <VSCTCompile Include="Commands.vsct">
       <ResourceName>Menus.ctmenu</ResourceName>
