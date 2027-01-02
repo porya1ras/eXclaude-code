@@ -2,6 +2,8 @@
 
 An unofficial Visual Studio extension that runs Claude Code in a tool window. It is not made, endorsed or supported by Anthropic.
 
+The extension is only an interface. It has no AI model or service of its own, runs the original Claude Code without changing it, and claims no rights in Claude, Claude Code or their names, which belong to Anthropic PBC.
+
 What it does, what it needs and what happens with your data: [marketplace/overview.md](marketplace/overview.md). What is new: [CHANGELOG.md](CHANGELOG.md).
 
 ## Build

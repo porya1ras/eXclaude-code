@@ -2,7 +2,7 @@
 
 Work with Claude Code without leaving Visual Studio. Ask about your code, review every edit before it happens, and hand over errors, failing tests and commits from the windows where you find them.
 
-> **Unofficial extension.** It runs Claude Code, but it is not made, endorsed or supported by Anthropic.
+> **Unofficial extension.** It is only an interface for Claude Code, and is not made, endorsed or supported by Anthropic. See [About Claude and Anthropic](#about-claude-and-anthropic).
 
 ## What you can do
 
@@ -46,6 +46,13 @@ Claude Code is included in the package, so the download is large.
 - **Write commit message** sends your staged changes or, if nothing is staged, all your changes, along with recent commit messages.
 - Claude Code can edit files and run commands. Folders can also contain settings that start programs, so the extension asks whether you trust a folder before it works there.
 - Bookmarks and the list of trusted folders stay on your computer, in `%LocalAppData%\StudioBridge`.
+
+## About Claude and Anthropic
+
+- **Only an interface.** This extension adds windows, menus and buttons to Visual Studio. It has no AI model or AI service of its own: every answer and every edit comes from Claude, through Claude Code.
+- **Nothing is changed.** The included Claude Code is the original program, signed by Anthropic. The extension starts it and shows what it reports. It does not modify the program or the Claude service.
+- **No rights claimed.** Claude, Claude Code and their names belong to Anthropic PBC. The author of this extension claims no rights in them.
+- **Your account, your agreement.** You use Claude with your own account, under the terms of Anthropic or of your provider. The extension is free, and its author does not sell or resell access to Claude.
 
 ## Help
 
